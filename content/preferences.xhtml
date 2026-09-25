@@ -1,0 +1,44 @@
+<vbox xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul" onload="Zotero.zone.hooks.onPrefsEvent('load', { window })">
+<section xmlns="http://www.w3.org/1999/xhtml" id="zone-settings" class="zone-ui zone-settings">
+<link rel="stylesheet" href="chrome://zone/content/zone.css" />
+<header class="zone-settings-top"><img src="chrome://zone/content/icons/zone.svg" alt="" /><div><h1>PDF 获取设置</h1><p>选择全文来源，设置自动下载与导入。</p></div></header>
+<div class="zone-prefs-shell">
+  <nav aria-label="设置分类"><p class="zone-nav-label">偏好与来源</p><div class="zone-nav"><button data-settings-tab="general" aria-pressed="true"><span class="zone-icon-tile "><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#settings" /></svg></span>通用偏好</button><button data-settings-tab="builtin" aria-pressed="false"><span class="zone-icon-tile zone-green"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#globe" /></svg></span>开放全文</button><button data-settings-tab="scihub" aria-pressed="false"><span class="zone-icon-tile zone-purple">S</span>Sci-Hub</button><button data-settings-tab="researchgate" aria-pressed="false"><span class="zone-icon-tile zone-green">RG</span>ResearchGate</button><button data-settings-tab="ablesci" aria-pressed="false"><span class="zone-icon-tile zone-orange">研</span>科研通</button></div></nav>
+  <div>
+    <section id="zone-panel-general" data-settings-panel="general" class="zone-card zone-pref-panel">
+      <div class="zone-panel-heading"><span class="zone-icon-tile "><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#settings" /></svg></span><div><h2>通用偏好</h2><p>为新增文献自动补全 PDF，也支持手动批量获取。</p></div></div>
+      <p class="zone-section-label">自动获取</p>
+      <div class="zone-field"><label for="zone-autoDownload">自动处理新增条目<small>新增后等待片刻，再开始查找与下载。</small></label><input type="checkbox" id="zone-autoDownload" /></div>
+      <p class="zone-section-label">下载设置</p>
+      <div class="zone-field"><label for="zone-timeout">网络超时<small>等待响应的时长，单位为秒。</small></label><input type="number" id="zone-timeout" min="5" max="120" /></div>
+      <p class="zone-help">已有 PDF 自动跳过。多选文献后，右键选择“批量获取选中的 N 篇 PDF”，找到的全文会附到每篇文献下。</p>
+    </section>
+    <section id="zone-panel-builtin" data-settings-panel="builtin" class="zone-card zone-pref-panel" hidden="hidden">
+      <div class="zone-panel-heading"><span class="zone-icon-tile zone-green"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#globe" /></svg></span><div><h2>开放全文</h2><p>从开放全文服务、条目链接和出版社页面查找。</p></div></div>
+      <p class="zone-section-label">来源设置</p><div class="zone-field"><label for="zone-builtin">启用开放全文与出版社<small>优先尝试这些来源，再继续其他已启用来源。</small></label><input type="checkbox" id="zone-builtin" /></div>
+      <p class="zone-help">按文献 DOI 查找开放版本，并尝试条目中的原始链接。文件下载成功后，会自动导入为该条目的 PDF 附件。</p>
+    </section>
+    <section id="zone-panel-scihub" data-settings-panel="scihub" class="zone-card zone-pref-panel" hidden="hidden">
+      <div class="zone-panel-heading"><span class="zone-icon-tile zone-purple">S</span><div><h2>Sci-Hub</h2><p>按配置的地址顺序查找全文。</p></div></div>
+      <div class="zone-field"><label for="zone-scihub">启用 Sci-Hub<small>常规获取失败时，自动打开一个来源网页继续尝试。</small></label><input type="checkbox" id="zone-scihub" /></div>
+      <p class="zone-section-label"><label for="zone-mirrors">镜像地址 · 每行一个</label></p>
+      <textarea id="zone-mirrors" rows="5" spellcheck="false" />
+      <div class="zone-actions"><button id="zone-default-mirrors">填入默认镜像</button></div>
+      <p class="zone-help">可填首页，或带 <code>{doi}</code> 的地址模板。请使用你能访问的地址；找到 PDF 后会自动下载并导入。</p>
+    </section>
+    <section id="zone-panel-researchgate" data-settings-panel="researchgate" class="zone-card zone-pref-panel" hidden="hidden">
+      <div class="zone-panel-heading"><span class="zone-icon-tile zone-green">RG</span><div><h2>ResearchGate</h2><p>使用条目已有链接，或按 DOI、标题检索全文。</p></div></div>
+      <p class="zone-section-label">来源设置</p><div class="zone-field"><label for="zone-researchgate">启用 ResearchGate<small>在前面的来源未取得 PDF 后继续查找。</small></label><input type="checkbox" id="zone-researchgate" /></div>
+      <p class="zone-help">你也可以右键单篇文献，直接打开它的搜索结果页。需要作者授权的全文，仍需在网站中处理。</p>
+    </section>
+    <section id="zone-panel-ablesci" data-settings-panel="ablesci" class="zone-card zone-pref-panel" hidden="hidden">
+      <div class="zone-panel-heading"><span class="zone-icon-tile zone-orange">研</span><div><h2>科研通</h2><p>将文献 DOI 和条目信息带入求助填写页。</p></div></div>
+      <p class="zone-section-label">文献求助</p>
+      <p class="zone-help">右键单篇文献，选择“科研通填写 DOI 求助”。首次使用时，在插件窗口登录；随后自动填写 DOI。</p>
+      <p class="zone-help">核对文献信息和积分后，由你在网页中发布。下载未成功的文献也可以从结果卡片进入求助页。</p>
+    </section>
+    <div class="zone-settings-footer"><button id="zone-save" class="zone-primary">保存设置</button><button id="zone-open-results">查看获取结果</button></div>
+    <p id="zone-settings-message" class="zone-settings-message" role="status" />
+    <p id="zone-version" class="zone-version-note" />
+  </div>
+</div></section></vbox>

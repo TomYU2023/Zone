@@ -1,0 +1,799 @@
+/* global Zotero, Services, ChromeUtils, IOUtils, PathUtils, ZoneCore, ZoneEngine, ZoneSettings, ZoneHandoff, ZoneTransport, ZoneRender, ZoneUI */
+"use strict";
+var ZoneApp = class {
+  constructor({ id, version, rootURI }) {
+    this.id = id; this.version = version; this.rootURI = rootURI;
+    this.alive = true; this.menuIDs = []; this.windows = new Set(); this.pendingAuto = new Map(); this.requestWindows = new Map();
+    this.manualURLs = new Map(); this.manualResources = new Map(); this.warnings = []; this.activity = "";
+    this.settings = new ZoneSettings.Settings(Zotero.Prefs, message => this.warnings.push(message));
+    this.C = ZoneCore;
+    this.T = ZoneTransport;
+    this.accessWindows = new Map(); this.pendingAccessJobs = new Set();
+    this.importLocks = new Map(); this.blobTransfers = new Set();
+    this.H = { ...ZoneHandoff, ...ChromeUtils.importESModule("chrome://zone/content/form-prefill.mjs") };
+    const { ZOTERO_CONFIG } = ChromeUtils.importESModule("resource://zotero/config.mjs");
+    this.oaURL = ZOTERO_CONFIG.SERVICES_URL + "oa/search";
+    this.engine = new ZoneEngine.Engine(this.environment());
+    this.queue = new ZoneCore.Queue((item, job) => this.engine.process(item, job), () => this.changed());
+    this.api = { fetchPDFs: items => this.fetch(items), cancel: () => this.cancel(), showResults: () => this.showResults() };
+    this.hooks = { onPrefsEvent: (_type, { window }) => this.bindPreferences(window) };
+  }
+
+  async startup() {
+    await Promise.all([Zotero.initializationPromise, Zotero.unlockPromise, Zotero.uiReadyPromise]);
+    this.settings.migrate();
+    ChromeUtils.registerWindowActor("ZoneAbleSci", {
+      parent: { esModuleURI: "chrome://zone/content/actors/ZoneAbleSciParent.mjs" },
+      child: { esModuleURI: "chrome://zone/content/actors/ZoneAbleSciChild.mjs", events: { DOMWindowCreated: {} } },
+      matches: ["https://www.ablesci.com/*"], messageManagerGroups: ["zone-ablesci"]
+    });
+    this.ableSciActorRegistered = true;
+    this.paneID = await Zotero.PreferencePanes.register({ id: "zone-preferences", pluginID: this.id,
+      label: "Zone · PDF 获取", src: this.rootURI + "content/preferences.xhtml",
+      image: this.rootURI + "content/icons/zone.svg" });
+    this.registerMenus();
+    this.observerID = Zotero.Notifier.registerObserver({ notify: (...args) => this.notify(...args) }, ["item"], "zone-pdf");
+    Zotero.debug(`[Zone ${this.version}] ready on Zotero ${Zotero.version}`);
+  }
+
+  async shutdown() {
+    this.alive = false;
+    this.cancel();
+    if (this.observerID) Zotero.Notifier.unregisterObserver(this.observerID);
+    for (const id of this.menuIDs) Zotero.MenuManager.unregisterMenu(id);
+    this.menuIDs = [];
+    if (this.paneID) Zotero.PreferencePanes.unregister(this.paneID);
+    for (const win of this.windows) { try { win.close(); } catch { /* Already closed. */ } }
+    this.windows.clear();
+    for (const win of this.requestWindows.values()) { try { win.close(); } catch { /* Already closed. */ } }
+    this.requestWindows.clear();
+    for (const win of this.accessWindows.values()) { try { win.close(); } catch { /* Already closed. */ } }
+    this.accessWindows.clear();
+    if (this.ableSciActorRegistered) ChromeUtils.unregisterWindowActor("ZoneAbleSci");
+    this.ableSciActorRegistered = false;
+    // Keep the sandbox alive until any attachment commit already in progress finishes.
+    await this.queue.completion;
+    await Promise.allSettled([...this.blobTransfers].map(transfer => transfer.abort()));
+    await Promise.allSettled([...this.importLocks.values()]);
+  }
+
+  metadata(item) {
+    const field = key => { try { return item.getField(key) || ""; } catch { return ""; } };
+    const creators = item.getCreators();
+    const linkURLs = [];
+    for (const id of item.getAttachments()) {
+      const attachment = Zotero.Items.get(id);
+      if (attachment && !attachment.deleted) {
+        const url = attachment.getField("url");
+        if (url) linkURLs.push(url);
+      }
+    }
+    const extra = field("extra");
+    for (const match of extra.matchAll(/https?:\/\/[^\s<>"']+/g)) {
+      if (this.C.researchGateURL(match[0])) linkURLs.push(match[0]);
+    }
+    return { doi: field("DOI"), title: field("title"), url: field("url"), extra, linkURLs,
+      firstAuthor: creators[0]?.lastName || "", year: field("date").match(/\b(?:19|20)\d{2}\b/)?.[0] || "",
+      manualURL: this.manualURLs.get(item.id), manualResource: this.manualResources.get(item.id) };
+  }
+
+  canEdit(item) {
+    if (!item || item.deleted || !item.isRegularItem()) return false;
+    const lib = Zotero.Libraries.get(item.libraryID);
+    return !!(lib?.editable && lib.filesEditable);
+  }
+
+  async attachmentState(item) {
+    let missing = false;
+    for (const id of item.getAttachments()) {
+      const attachment = Zotero.Items.get(id);
+      if (!attachment || attachment.deleted || !attachment.isPDFAttachment()) continue;
+      if (await attachment.fileExists()) return "exists";
+      missing = true;
+    }
+    return missing ? "missing_local" : null;
+  }
+
+  environment() {
+    return {
+      oaURL: this.oaURL,
+      settings: () => this.settings.read(), metadata: item => this.metadata(item),
+      canEdit: item => this.canEdit(item), attachmentState: item => this.attachmentState(item),
+      progress: (item, source, url) => {
+        this.activity = `${this.sourceLabel(source)} · ${new URL(url).host} · ${item.getDisplayTitle()}`;
+        this.changed();
+      },
+      load: (...args) => this.load(...args), openAccess: (...args) => this.openAccess(...args),
+      renderPage: (...args) => this.renderPage(...args),
+      browseSource: (...args) => this.browseSource(...args),
+      translate: async (doc, job) => {
+        job.check();
+        // Translation is a metadata operation. Its late result cannot commit an attachment.
+        let timer;
+        try {
+          const result = await Promise.race([
+            Zotero.Utilities.Internal.getFileFromDocument(doc),
+            new Promise((_, reject) => { timer = setTimeout(() => reject(new this.C.FetchError("timeout", "网页解析超时")), 15000); })
+          ]);
+          job.check();
+          return result;
+        } finally { clearTimeout(timer); }
+      },
+      importPDF: (resource, item, job) => this.importPDF(resource, item, job)
+    };
+  }
+
+  async importPDF(resource, item, job) {
+    const previous = this.importLocks.get(item.id) || Promise.resolve();
+    const task = previous.catch(() => {}).then(async () => {
+        job.check();
+        if (!this.alive || !this.canEdit(item)) throw new this.C.FetchError("read_only", "条目已删除或附件库不可写");
+        const state = await this.attachmentState(item);
+        if (state) return { zoneSkip: state };
+        job.check();
+        let name = Zotero.Attachments.getFileBaseNameFromItem(item) || "Full Text";
+        name = Zotero.File.getValidFileName(name).slice(0, 150) + ".pdf";
+        const file = PathUtils.join(resource.directory, name);
+        await IOUtils.move(resource.file, file);
+        job.check();
+        this.activity = "正在保存附件 · " + item.getDisplayTitle(); this.changed();
+        try {
+          return await Zotero.Attachments.createURLAttachmentFromTemporaryStorageDirectory({
+            directory: resource.directory, libraryID: item.libraryID, filename: name,
+            url: resource.url, parentItemID: item.id, title: "PDF", contentType: "application/pdf"
+          });
+        } catch (error) { throw new this.C.FetchError("import_failed", "附件保存失败：" + error.message); }
+    });
+    this.importLocks.set(item.id, task);
+    try { return await task; }
+    finally { if (this.importLocks.get(item.id) === task) this.importLocks.delete(item.id); }
+  }
+
+  async startBlobTransfer(itemID, sourceURL, size, update) {
+    if (!Number.isSafeInteger(size) || size < 1 || size > 100 * 1024 * 1024) throw new Error("文件为空或超过 100 MB，未导入。");
+    const item = Zotero.Items.get(itemID);
+    if (!this.alive || !this.canEdit(item)) throw new Error("对应条目已删除或附件库不可写。");
+    const url = this.C.httpURL(sourceURL);
+    if (!url) throw new Error("文件来源网页无效。");
+    const directory = (await Zotero.Attachments.createTemporaryStorageDirectory()).path;
+    const file = PathUtils.join(directory, "download.tmp"), job = new this.C.Job();
+    let bytes = 0, closed = false, committing = false, timer, writing = Promise.resolve();
+    const cleanup = async () => {
+      clearTimeout(timer); this.blobTransfers.delete(transfer);
+      await IOUtils.remove(directory, { recursive: true, ignoreAbsent: true });
+    };
+    const transfer = {
+      abort: async () => {
+        closed = true; job.cancel(); clearTimeout(timer);
+        if (committing) return; // Native attachment commits are allowed to finish.
+        await writing.catch(() => {}); await cleanup();
+      },
+      write: async chunk => {
+        job.check();
+        if (closed || !ArrayBuffer.isView(chunk) || chunk.BYTES_PER_ELEMENT !== 1 || !chunk.byteLength || chunk.byteLength > 256 * 1024
+            || bytes + chunk.byteLength > size) throw new Error("文件传输数据无效，未导入。");
+        writing = IOUtils.write(file, new Uint8Array(chunk), { mode: "append" });
+        await writing; job.check(); bytes += chunk.byteLength; arm();
+        update({ status: "receiving", message: `正在接收网页 PDF：${Math.round(bytes / size * 100)}%…` });
+      },
+      finish: async () => {
+        job.check(); clearTimeout(timer);
+        if (closed || bytes !== size) throw new Error("文件接收不完整，请重新下载。");
+        closed = true;
+        try {
+          const head = new TextDecoder("latin1").decode(await IOUtils.read(file, { maxBytes: 1024 }));
+          const tail = new TextDecoder("latin1").decode(await IOUtils.read(file, { offset: Math.max(0, bytes - 2048), maxBytes: 2048 }));
+          if (!this.C.validPDF(head, tail, bytes)) throw new Error("网页返回的文件不是完整 PDF，未附加到条目。");
+          job.check(); committing = true;
+          update({ status: "saving", message: "PDF 已接收，正在保存到当前条目…" });
+          const attachment = await this.importPDF({ directory, file, url }, item, job);
+          const result = { status: attachment.zoneSkip || "downloaded", itemID, attachmentID: attachment.id, source: "ablesci", url };
+          const row = this.queue.results.find(row => row.itemID === itemID);
+          if (row && result.status === "downloaded") Object.assign(row, result);
+          this.changed();
+          update({ ...result, message: result.status === "downloaded" ? "PDF 已保存并附到当前文献条目。"
+            : result.status === "exists" ? "当前条目已有 PDF，已跳过重复添加。" : this.statusLabel(result.status) });
+          return result;
+        } finally { await cleanup(); }
+      }
+    };
+    const arm = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        update({ status: "error", message: "网页文件接收超时，请重新点击下载。" });
+        transfer.abort().catch(error => Zotero.logError(error));
+      }, 30000);
+    };
+    try { await IOUtils.write(file, new Uint8Array()); }
+    catch (error) { await cleanup(); throw error; }
+    this.blobTransfers.add(transfer); arm();
+    update({ status: "receiving", message: "正在接收网页文件并检查 PDF…" });
+    return transfer;
+  }
+
+  async openAccess(doi, job, timeout) {
+    job.check();
+    try {
+      const xhr = await Zotero.HTTP.request("POST", this.oaURL, {
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ doi }), responseType: "json",
+        timeout, errorDelayMax: 0, successCodes: false,
+        cancellerReceiver: cancel => { job.cancelRequest = cancel; if (job.cancelled) cancel(); }
+      });
+      job.check();
+      this.checkStatus(xhr.status, this.oaURL, xhr.getResponseHeader("Retry-After"));
+      if (!Array.isArray(xhr.response)) throw new this.C.FetchError("network", "开放全文服务返回了无效数据");
+      return xhr.response;
+    } finally { job.cancelRequest = null; }
+  }
+
+  checkStatus(status, url, retryAfter, details = {}) {
+    if (status >= 200 && status < 300) return;
+    const error = Object.assign(new Error(`HTTP ${status}`), { status, url, retryAfter });
+    throw new this.C.FetchError(this.C.classify(error), `HTTP ${status}`, { status, url, retryAfter, ...details });
+  }
+
+  async load(url, job, { referrer, policy, timeout }) {
+    job.check();
+    const directory = (await Zotero.Attachments.createTemporaryStorageDirectory()).path;
+    const file = PathUtils.join(directory, "download.tmp");
+    const dispose = () => IOUtils.remove(directory, { recursive: true, ignoreAbsent: true });
+    let retained = false;
+    try {
+      const win = Zotero.getMainWindow();
+      const response = await this.T.download({ fetch: win.fetch.bind(win), AbortController: win.AbortController, io: IOUtils },
+        url, file, job, { referrer, policy, timeout });
+      job.check();
+      const finalURL = this.C.httpURL(response.url || url);
+      if (!finalURL) throw new this.C.FetchError("invalid_url", "重定向目标无效");
+      const responseInfo = { status: response.status,
+        contentType: (response.headers.get("Content-Type") || "").split(";")[0].trim().toLowerCase().slice(0, 100) };
+      this.checkStatus(response.status, finalURL, response.headers.get("Retry-After"), { responseInfo });
+      const stat = await IOUtils.stat(file);
+      responseInfo.bytes = stat.size;
+      const head = await Zotero.File.getContentsAsync(file, null, 1024);
+      if (/%PDF-\d\.\d/.test(head)) {
+        const tailBytes = await IOUtils.read(file, { offset: Math.max(0, stat.size - 2048), maxBytes: 2048 });
+        const tail = new TextDecoder("latin1").decode(tailBytes);
+        if (!this.C.validPDF(head, tail, stat.size)) throw new this.C.FetchError("invalid_pdf", "下载内容未通过 PDF 文件检查", {
+          url: finalURL, responseInfo, fileCheck: { hasPDFSignature: true, hasEndMarker: /%%EOF[\s\0]*$/.test(tail),
+            startsWithHTML: /^\s*(?:<!doctype html|<html)/i.test(head), minimumSizeMet: stat.size >= 100 }
+        });
+        retained = true;
+        return { pdf: true, directory, file, url: finalURL, responseInfo, dispose };
+      }
+      if (stat.size > 8 * 1024 * 1024) throw new this.C.FetchError("invalid_pdf", "返回内容不是 PDF，且网页体积异常", { url: finalURL, responseInfo });
+      const text = await Zotero.File.getContentsAsync(file);
+      const doc = new DOMParser().parseFromString(text, "text/html");
+      // The built-in translator reads documentURI and .href, not only raw attributes.
+      const wrapped = Zotero.HTTP.wrapDocument(doc, finalURL);
+      const metaPolicy = doc.querySelector('meta[name="referrer"]')?.getAttribute("content");
+      return { pdf: false, doc: wrapped, url: finalURL, responseInfo,
+        policy: this.T.referrerPolicy(metaPolicy) || this.T.referrerPolicy(response.headers.get("Referrer-Policy")) };
+    } finally {
+      job.cancelRequest = null;
+      if (!retained) await dispose();
+    }
+  }
+
+  parentItems(items) {
+    const parents = [];
+    for (let item of items || []) {
+      if (item?.parentItemID) item = Zotero.Items.get(item.parentItemID);
+      if (item?.isRegularItem() && !parents.some(x => x.id === item.id)) parents.push(item);
+    }
+    return parents;
+  }
+
+  selectedItems(context) {
+    const items = context?.items?.length ? context.items : Zotero.getActiveZoteroPane()?.getSelectedItems() || [];
+    return this.parentItems(items);
+  }
+
+  fetchSelected(context) {
+    const items = this.selectedItems(context);
+    if (!items.length) { this.alert("请先在 Zotero 文献列表中选择条目。按住 Ctrl（Mac 为 ⌘）可多选，Shift 可连续选择。"); return Promise.resolve([]); }
+    return this.fetch(items);
+  }
+
+  openPreferences() { return Zotero.Utilities.Internal.openPreferences(this.paneID); }
+
+  async captureBrowser(browser, timeout = 5000) {
+    const current = browser.browsingContext?.currentWindowGlobal;
+    const url = this.C.httpURL(browser.currentURI?.spec);
+    if (!current || !url) throw new this.C.FetchError("page_loading", "来源网页仍在加载");
+    const actor = current.getActor("PageData");
+    let timer;
+    try {
+      const [html, channel] = await Promise.race([
+        Promise.all([actor.sendQuery("documentHTML"), actor.sendQuery("channelInfo")]),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new this.C.FetchError("timeout", "读取来源网页超时")), timeout); })
+      ]);
+      // Fragment navigation alone does not change the document.
+      if (browser.browsingContext?.currentWindowGlobal !== current || this.C.httpURL(browser.currentURI?.spec) !== url) {
+        throw new this.C.FetchError("page_changed", "网页正在跳转");
+      }
+      const responseInfo = { status: channel?.responseStatus, mode: "rendered", htmlCharacters: html?.length || 0 };
+      if (channel?.responseStatus >= 400) this.checkStatus(channel.responseStatus, url, undefined, { responseInfo });
+      // Gecko may display its own error document while currentURI still contains
+      // the requested HTTP URL and PageData has no surviving HTTP channel.
+      const documentURI = current.documentURI?.spec || "";
+      const errorPage = /^about:(neterror|certerror|httpsonlyerror|blocked)(?:[?#]|$)/.exec(documentURI);
+      if (errorPage) {
+        const code = (new URL(documentURI).searchParams.get("e") || "").replace(/[^\w.-]/g, "").slice(0, 80);
+        responseInfo.browserError = { page: errorPage[1], code };
+        throw new this.C.FetchError(errorPage[1] === "blocked" ? "access" : code === "netTimeout" ? "timeout" : "network",
+          "Zotero 浏览器显示了访问错误页面", { url, responseInfo });
+      }
+      if (typeof html !== "string" || html.length > 8 * 1024 * 1024) {
+        throw new this.C.FetchError("invalid_pdf", "网页内容无法解析或体积过大", { url, responseInfo });
+      }
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      return { pdf: false, rendered: true, doc: Zotero.HTTP.wrapDocument(doc, url), url, responseInfo,
+        policy: this.T.referrerPolicy(doc.querySelector('meta[name="referrer"]')?.getAttribute("content")),
+        directPDFURL: /\.pdf$/i.test(new URL(url).pathname) ? url : undefined };
+    } finally { clearTimeout(timer); }
+  }
+
+  async renderPage(url, job, options) {
+    const { HiddenBrowser } = ChromeUtils.importESModule("chrome://zotero/content/HiddenBrowser.mjs");
+    this.activity = "正在等待网页加载并查找 PDF · " + new URL(url).host;
+    this.changed();
+    const resource = await ZoneRender.render({
+      createBrowser: () => new HiddenBrowser({ allowJavaScript: true }),
+      snapshot: (browser, timeout) => this.captureBrowser(browser, timeout)
+    }, url, job, options);
+    if (resource.directPDFURL) resource.downloadReferrer = url;
+    return resource;
+  }
+
+  async captureReadyBrowser(browser, url) {
+    const job = new this.C.Job();
+    this.pendingAccessJobs.add(job);
+    try {
+      // Watch this existing browser; neither reload nor close the user's window.
+      return await ZoneRender.render({
+        createBrowser: () => ({ load: async () => true, destroy: () => {} }),
+        snapshot: (_watcher, timeout) => this.captureBrowser(browser, timeout)
+      }, url, job, { timeout: this.settings.read().timeout * 1000, source: "manual" });
+    } finally { this.pendingAccessJobs.delete(job); }
+  }
+
+  async browseSource(item, url, job, options) {
+    job.check();
+    this.activity = "正在自动打开 Sci-Hub 来源网页并查找 PDF · " + item.getDisplayTitle();
+    this.changed();
+    const win = this.openAccessPage(item, url, { automatic: true });
+    win.zoneAccessAutomaticBusy = true;
+    const update = (message, busy) => {
+      if (win.closed) return;
+      win.zoneAccessAutomaticBusy = busy;
+      const status = win.document.getElementById("zone-access-status");
+      const button = win.document.getElementById("zone-access-retry");
+      if (status) status.textContent = message;
+      if (button) button.disabled = busy;
+    };
+    const finish = (result, error) => {
+      if (win.closed) return;
+      const success = ["downloaded", "exists"].includes(result?.status);
+      update(success ? "PDF 已附到原条目。" : job.cancelled ? "自动获取已取消。"
+        : "自动尝试已结束。可在此页面完成网站要求的操作，再点击继续下载。", false);
+      if (win.zoneAccessAutomaticOwned && (success || job.cancelled || error?.code === "cancelled")) win.close();
+    };
+    try {
+      const resource = await ZoneRender.render({
+        // access.js loads the URL once. Observe that visible browser without reloading it.
+        createBrowser: () => ({ load: async () => true, destroy: () => {} }),
+        snapshot: (_watcher, timeout) => {
+          if (win.closed) throw new this.C.FetchError("browser_closed", "来源窗口已关闭");
+          if (!win.zoneAccessReady) throw new this.C.FetchError("page_loading", "来源窗口正在打开");
+          update("正在自动读取页面并下载 PDF，无需点击继续按钮…", true);
+          return this.captureBrowser(win.document.getElementById("zone-access-browser"), timeout);
+        }
+      }, url, job, { ...options, waitForAccess: true });
+      if (resource.directPDFURL) resource.downloadReferrer = url;
+      return { resource, finish };
+    } catch (error) {
+      finish(null, error);
+      if (win.closed && !job.cancelled && error.code !== "cancelled") {
+        throw new this.C.FetchError("browser_closed", "来源窗口已关闭");
+      }
+      throw error;
+    }
+  }
+
+  openResearchGate(item) {
+    const parent = this.parentItems([item])[0];
+    if (!parent) throw new Error("请先选择一个文献条目。");
+    const meta = this.metadata(parent);
+    if (!this.C.itemDOI(meta) && !meta.title.trim()) throw new Error("该条目没有 DOI 或标题，请先补充文献信息。");
+    const url = this.C.researchGateSearch(meta);
+    Zotero.launchURL(url);
+    return url;
+  }
+
+  openAbleSci(item) {
+    const parent = this.parentItems([item])[0];
+    if (!parent) throw new Error("请先选择一个文献条目。");
+    const data = this.H.requestData(this.metadata(parent));
+    const existing = this.requestWindows.get(parent.id);
+    if (existing && !existing.closed) { existing.focus(); return existing; }
+    const win = Zotero.getMainWindow().openDialog("chrome://zone/content/ablesci.xhtml", "", "chrome,centerscreen,resizable,width=1120,height=840", { app: this, data, itemID: parent.id });
+    this.requestWindows.set(parent.id, win);
+    return win;
+  }
+
+  openAccessPage(item, url, { automatic = false } = {}) {
+    const parent = this.parentItems([item])[0];
+    url = this.C.httpURL(url);
+    if (!parent || !url) throw new Error("条目或来源网页无效。");
+    const key = parent.id + ":" + url;
+    const existing = this.accessWindows.get(key);
+    // Keep at most one automatically opened window across a batch. Explicitly
+    // opened windows belong to the user and are neither replaced nor auto-closed.
+    if (automatic && this.automaticAccessWindow !== existing && this.automaticAccessWindow?.zoneAccessAutomaticOwned) {
+      try { this.automaticAccessWindow.close(); } catch { /* Already closed. */ }
+    }
+    if (existing && !existing.closed) {
+      if (!automatic) existing.zoneAccessAutomaticOwned = false;
+      existing.focus(); return existing;
+    }
+    const win = Zotero.getMainWindow().openDialog("chrome://zone/content/access.xhtml", "", "chrome,centerscreen,resizable,width=1120,height=840",
+      { app: this, itemID: parent.id, title: parent.getDisplayTitle(), url });
+    win.zoneAccessAutomaticOwned = automatic;
+    if (automatic) this.automaticAccessWindow = win;
+    this.accessWindows.set(key, win);
+    win.addEventListener("load", () => win.addEventListener("unload", () => {
+      if (this.accessWindows.get(key) === win) this.accessWindows.delete(key);
+      if (this.automaticAccessWindow === win) this.automaticAccessWindow = null;
+    }, { once: true }), { once: true });
+    return win;
+  }
+
+  async retryAccess(itemID, url, browser) {
+    if (this.queue.running) throw new Error("下载队列正在运行，请完成或取消后重试。");
+    const item = Zotero.Items.get(itemID);
+    if (!item || !this.C.httpURL(url)) throw new Error("条目或网页已不可用。");
+    const resource = browser ? await this.captureReadyBrowser(browser, url) : undefined;
+    if (this.queue.running) throw new Error("下载队列正在运行，请完成或取消后重试。");
+    const previous = this.manualURLs.get(itemID), previousResource = this.manualResources.get(itemID);
+    this.manualURLs.set(itemID, resource?.url || url);
+    if (resource) {
+      if (resource.directPDFURL) resource.downloadReferrer = url;
+      this.manualResources.set(itemID, resource);
+    } else this.manualResources.delete(itemID);
+    try { return await this.fetch([item]); }
+    finally {
+      if (previous) this.manualURLs.set(itemID, previous);
+      else this.manualURLs.delete(itemID);
+      if (previousResource) this.manualResources.set(itemID, previousResource);
+      else this.manualResources.delete(itemID);
+    }
+  }
+
+  phaseLabel(phase) { return { page: "打开页面或直链", parse: "解析页面", render: "读取加载后的网页", browser: "自动在 Zotero 内打开来源", pdf: "下载 PDF", search: "搜索文献", lookup: "查询开放全文", import: "保存附件" }[phase] || "获取文献"; }
+
+  diagnosis(result) {
+    if (result.status === "multiple_failures") {
+      const statuses = [...new Set((result.attempts || []).map(x => x.status)
+        .filter(x => !["already_tried", "cooldown"].includes(x)))];
+      return "不同来源遇到了不同问题：" + statuses.map(x => this.statusLabel(x)).join("；") + "。请展开尝试记录分别查看，不能统一判断为需要登录。";
+    }
+    const denied = result.attempts?.find(x => x.status === "access");
+    if (result.status === "access" && denied) {
+      if (denied.phase === "pdf") return "已经识别到 PDF 链接，但文件请求被拒绝或返回验证页面。可在 Zotero 内打开来源，完成登录或验证后继续下载。";
+      return "访问来源时被拒绝，或遇到登录／安全验证页面。HTTP 403 本身不能确定具体原因，也不代表更换选择器或重新登录就能解决。可在 Zotero 内打开来源核对实际页面。";
+    }
+    if (result.status === "no_pdf_link") return "页面已打开，但没有识别到 PDF 链接。可能是页面结构变化、链接需网页脚本生成，或此页没有全文。";
+    if (["network", "timeout"].includes(result.status)) return "请核对该电脑中 Zotero 与浏览器的代理、网络和站点访问情况。";
+    return "";
+  }
+
+  diagnostics() {
+    const redact = raw => {
+      const value = this.C.httpURL(raw);
+      if (!value) return raw ? "[无效地址]" : undefined;
+      const url = new URL(value);
+      for (const key of [...url.searchParams.keys()]) url.searchParams.set(key, "[省略]");
+      return url.href;
+    };
+    let currentSettings;
+    try {
+      const settings = this.settings.read();
+      currentSettings = { ...settings, mirrors: settings.mirrors.map(redact),
+        mirrorDefaultsVersion: this.settings.get("mirrorDefaultsVersion") };
+    } catch { currentSettings = { invalid: true }; }
+    return {
+      zoneVersion: this.version, zoteroVersion: Zotero.version,
+      platform: Services.appinfo.OS, proxyMode: Services.prefs.getIntPref("network.proxy.type", 5),
+      transport: "fetch-with-zotero-session", time: new Date().toISOString(), currentSettings,
+      results: this.queue.results.map(result => ({ itemID: result.itemID, status: result.status,
+        browserFallback: result.browserFallback ? { ...result.browserFallback, url: redact(result.browserFallback.url) } : undefined,
+        doi: Zotero.Items.get(result.itemID) ? this.C.itemDOI(this.metadata(Zotero.Items.get(result.itemID))) : "",
+        attempts: (result.attempts || []).map(({ source, phase, status, httpStatus, url, requestedURL, pageURL, responseInfo, pageInfo, fileCheck, errorName }) => ({
+          source, phase, status, httpStatus, url: redact(url), requestedURL: redact(requestedURL), pageURL: redact(pageURL),
+          responseInfo, pageInfo, fileCheck, errorName
+        })) }))
+    };
+  }
+
+  copyDiagnostics() { Zotero.Utilities.Internal.copyTextToClipboard(JSON.stringify(this.diagnostics(), null, 2)); }
+
+  async fetch(items, { show = true } = {}) {
+    if (!this.alive) return [];
+    const parents = this.parentItems(items);
+    if (!parents.length) return [];
+    if (!this.queue.running) {
+      this.activity = "";
+      for (const win of this.windows) {
+        if (win.closed) continue;
+        win.zoneFilter = "all"; win.zoneSearch = ""; win.zoneResultSignature = undefined;
+        win.zoneOpenDetails = new Map();
+        const search = win.document.getElementById("zone-search");
+        if (search) search.value = "";
+      }
+    }
+    const completion = this.queue.add(parents);
+    if (show) this.showResults();
+    return completion;
+  }
+
+  cancel() {
+    for (const job of this.pendingAccessJobs) job.cancel();
+    for (const record of this.pendingAuto.values()) clearTimeout(record.timer);
+    this.pendingAuto.clear();
+    this.queue.cancel();
+  }
+
+  notify(event, type, ids) {
+    if (!this.alive || type !== "item") return;
+    let automatic;
+    try { automatic = this.settings.read().autoDownload; } catch { return; }
+    if (!automatic) return;
+    for (const id of ids) {
+      const old = this.pendingAuto.get(id);
+      if (event === "delete" || event === "trash") {
+        if (old) clearTimeout(old.timer);
+        this.pendingAuto.delete(id); continue;
+      }
+      // Only newly added parents qualify. Editing an old library item never triggers a download.
+      if (event !== "add" && !(event === "modify" && old)) continue;
+      const item = Zotero.Items.get(id);
+      if (!item?.isRegularItem() || !this.canEdit(item)) continue;
+      if (old) clearTimeout(old.timer);
+      const started = old?.started || Date.now();
+      const timer = setTimeout(() => {
+        this.pendingAuto.delete(id);
+        if (this.alive && this.settings.read().autoDownload) this.fetch([item], { show: false }).catch(error => Zotero.logError(error));
+      }, Math.max(0, Math.min(12000, 60000 - (Date.now() - started))));
+      this.pendingAuto.set(id, { started, timer });
+    }
+  }
+
+  registerMenus() {
+    const menu = (target, suffix, entries) => {
+      const id = Zotero.MenuManager.registerMenu({ menuID: "zone-" + suffix, pluginID: this.id, target, menus: entries });
+      if (id) this.menuIDs.push(id);
+    };
+    const action = (label, callback, visible) => ({ menuType: "menuitem",
+      onShowing: (_event, context) => {
+        context.menuElem.setAttribute("label", typeof label === "function" ? label(context) : label);
+        if (visible) context.setVisible(visible(context));
+      },
+      onCommand: (_event, context) => Promise.resolve().then(() => callback(context)).catch(error => this.alert(error.message)) });
+    const selected = context => this.selectedItems(context);
+    menu("main/library/item", "items", [
+      action(context => selected(context).length > 1 ? `Zone · 批量获取选中的 ${selected(context).length} 篇 PDF` : "Zone · 获取此文献的 PDF",
+        context => this.fetchSelected(context), context => selected(context).length > 0),
+      action("Zone · ResearchGate 搜索此文献", context => this.openResearchGate(selected(context)[0]), context => selected(context).length === 1),
+      action("Zone · 科研通填写 DOI 求助", context => this.openAbleSci(selected(context)[0]), context => selected(context).length === 1)
+    ]);
+    menu("main/menubar/tools", "tools", [
+      action("Zone · 批量获取选中文献的 PDF", context => this.fetchSelected(context)),
+      action("Zone · 自动补全当前分类的 PDF", async () => {
+        const pane = Zotero.getActiveZoteroPane();
+        const collection = pane.getSelectedCollection();
+        const items = collection ? await collection.getChildItems() : pane.getSelectedItems();
+        if (!items.length) { this.alert("请先选择一个分类或一些条目。"); return; }
+        await this.fetch(items);
+      }),
+      action("Zone · 查看获取结果", () => this.showResults()),
+      action("Zone · PDF 获取设置", () => this.openPreferences()),
+      action("Zone · 取消获取", () => this.cancel())
+    ]);
+  }
+
+  alert(message) { Services.prompt.alert(Zotero.getMainWindow(), "Zone", String(message)); }
+  sourceLabel(source) { return { builtin: "条目链接 / 出版社", oa: "开放全文", scihub: "Sci-Hub", researchgate: "ResearchGate", ablesci: "科研通", manual: "指定链接" }[source] || source; }
+  statusLabel(status) { return { downloaded: "PDF 已下载并附到条目", exists: "已有 PDF，已跳过", missing_local: "已有 PDF 记录，本地缺失；请先同步或检查文件路径", cancelled: "已取消", browser_closed: "来源窗口已关闭",
+    access: "访问被拒绝，或需要登录 / 验证", mismatch: "条目匹配未通过，需手动确认", rate_limited: "站点限流", cooldown: "站点暂时冷却", timeout: "请求超时",
+    network: "网络或服务器错误", not_found: "本次未找到 PDF", no_pdf_link: "页面已打开，未识别到 PDF 链接", invalid_pdf: "返回内容未通过 PDF 检查", read_only: "条目或附件库不可写", config: "配置错误",
+    multiple_failures: "未取得 PDF：各来源失败原因不同",
+    import_failed: "附件保存失败", missing_metadata: "缺少 DOI、标题和链接", too_large: "文件超过 100 MB", already_tried: "已跳过重复请求", invalid_url: "链接无效" }[status] || status; }
+
+  changed() {
+    if (!this.alive) return;
+    for (const win of this.windows) {
+      if (win.closed) this.windows.delete(win);
+      else this.renderResults(win);
+    }
+  }
+
+  showResults() {
+    for (const win of this.windows) {
+      if (win.closed) this.windows.delete(win);
+      else { this.renderResults(win); win.focus(); return win; }
+    }
+    const win = Zotero.getMainWindow().openDialog("chrome://zone/content/results.xhtml", "zone-results", "chrome,centerscreen,resizable,width=960,height=720", this);
+    this.windows.add(win);
+    // openDialog first unloads about:blank. An immediate unload listener would
+    // remove this window before it loads and stop all future progress updates.
+    return win;
+  }
+
+  renderResults(win) {
+    const doc = win.document, list = doc.getElementById("zone-results");
+    if (!list) return;
+    const queue = this.queue, view = ZoneUI.snapshot(queue);
+    const category = win.zoneFilter || "all", query = win.zoneSearch || "";
+    const names = { all: "全部文献", downloaded: "已下载", attention: "需处理", skipped: "已跳过" };
+    const rows = ZoneUI.filter(view.rows, category, query);
+    const text = (id, value) => { doc.getElementById(id).textContent = value; };
+    text("zone-result-version", `Zone ${this.version} · Zotero ${Zotero.version}`);
+    text("zone-summary", `已${queue.running ? "处理" : "完成"} ${view.completed} 项 · 下载 ${view.counts.downloaded} · 跳过 ${view.counts.skipped} · 需处理 ${view.counts.attention}`);
+    text("zone-progress-label", `${view.completed} / ${view.counts.all}`);
+    text("zone-batch-state", queue.running ? queue.job.cancelled ? "正在取消本批获取" : "正在批量获取"
+      : !view.counts.all ? "准备就绪" : queue.job?.cancelled ? "本批获取已取消" : "本批获取已完成");
+    text("zone-activity", queue.running ? this.activity || "正在准备文献…"
+      : view.counts.attention ? "未取得全文的文献，可查看详情或重试。" : "PDF 已自动附到对应条目，已有附件的文献会跳过。");
+    doc.getElementById("zone-progress").value = view.percent;
+    doc.getElementById("zone-progress-card").hidden = !view.counts.all;
+    text("zone-fetch-label", queue.running ? "追加选中文献" : "获取选中文献");
+    doc.getElementById("zone-fetch-selected").disabled = !!(queue.running && queue.job.cancelled);
+    doc.getElementById("zone-cancel").disabled = !queue.running || queue.job.cancelled;
+    doc.getElementById("zone-cancel").hidden = !queue.running;
+    doc.getElementById("zone-retry").disabled = queue.running || !view.counts.attention;
+    doc.getElementById("zone-retry").hidden = !view.counts.attention;
+    text("zone-warning", this.warnings.join("；"));
+    for (const [key, name] of Object.entries(names)) {
+      text("zone-count-" + key, view.counts[key]);
+      doc.querySelector(`[data-filter="${key}"]`).setAttribute("aria-pressed", String(category === key));
+    }
+    text("zone-filter-title", names[category] || names.all);
+    text("zone-visible-count", rows.length ? `${rows.length} 篇` : "");
+    const signature = JSON.stringify([queue.running, category, query, rows.map(x => [x.itemID, x.status, x.title, x.attempts?.length])]);
+    if (win.zoneResultSignature === signature) return;
+    win.zoneResultSignature = signature;
+    win.zoneOpenDetails ||= new Map();
+    for (const detail of list.querySelectorAll("details[data-detail-key]")) win.zoneOpenDetails.set(detail.dataset.detailKey, detail.open);
+    list.replaceChildren();
+    const make = (tag, value, parent, className) => {
+      const node = doc.createElementNS("http://www.w3.org/1999/xhtml", tag);
+      if (value) node.textContent = value;
+      if (className) node.className = className;
+      parent.appendChild(node); return node;
+    };
+    const icon = (parent, name) => {
+      const svg = doc.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("class", "zone-icon"); svg.setAttribute("aria-hidden", "true");
+      const use = doc.createElementNS("http://www.w3.org/2000/svg", "use");
+      use.setAttribute("href", `chrome://zone/content/icons/ui.svg#${name}`); svg.appendChild(use); parent.appendChild(svg);
+    };
+    const action = (parent, label, run, className) => {
+      const button = make("button", label, parent, className); button.type = "button";
+      button.addEventListener("click", () => Promise.resolve().then(run).catch(error => this.alert(error.message)));
+      return button;
+    };
+    if (!rows.length) {
+      const empty = make("div", "", list, "zone-card zone-empty");
+      icon(make("div", "", empty, "zone-icon-tile"), query ? "search" : "paper");
+      make("h3", !view.counts.all ? "从选中的文献开始" : query ? "没有匹配的文献" : "此分类暂无文献", empty);
+      make("p", !view.counts.all ? "在 Zotero 中多选条目，再点击右上角“获取选中文献”。"
+        : query ? "换一个标题关键词，或清空搜索后查看。" : "可切换到“全部文献”查看本批结果。", empty);
+      return;
+    }
+    for (const result of rows) {
+      const group = ZoneUI.group(result.status);
+      let item;
+      try { item = Zotero.Items.get(result.itemID); } catch { /* Keep the result visible if its item is no longer cached. */ }
+      const row = make("article", "", list, "zone-card zone-result"); row.dataset.status = result.status;
+      const head = make("div", "", row, "zone-result-head");
+      icon(make("div", "", head, "zone-icon-tile"), group === "pending" ? "clock" : "paper");
+      const heading = make("div", "", head, "zone-result-heading");
+      make("h3", result.title || `条目 ${result.itemID}`, heading);
+      let doi = "";
+      try { doi = item?.getField("DOI") || ""; } catch { /* A removed item still has a result. */ }
+      const meta = [doi ? "DOI  " + doi : "", result.source ? this.sourceLabel(result.source) : ""].filter(Boolean).join(" · ");
+      if (meta) make("p", meta, heading, "zone-result-meta");
+      make("span", result.status === "working" ? "获取中" : result.status === "queued" ? "等待中"
+        : { downloaded: "已下载", skipped: "已跳过", attention: "需处理" }[group], head, "zone-badge " + group);
+      const body = make("div", "", row, "zone-result-body");
+      make("p", result.status === "working" ? "正在查找全文，找到后会自动保存。" : result.status === "queued" ? "已加入本批队列，将依次处理。" : this.statusLabel(result.status), body);
+      if (group === "pending") continue;
+      if (result.message) make("p", result.message, body);
+      const diagnosis = this.diagnosis(result);
+      if (diagnosis) make("p", diagnosis, body, "zone-diagnosis");
+      const details = (label, key) => {
+        const detail = make("details", "", body); detail.dataset.detailKey = result.itemID + ":" + key;
+        detail.open = win.zoneOpenDetails.get(detail.dataset.detailKey) === true;
+        make("summary", label, detail); return detail;
+      };
+      if (result.attempts?.length) {
+        const box = make("div", "", details(`查看 ${result.attempts.length} 次尝试`, "attempts"), "zone-attempts");
+        for (const attempt of result.attempts) {
+          const entry = make("div", "", box, "zone-attempt");
+          make("span", this.sourceLabel(attempt.source) + (attempt.url ? " · " + new URL(attempt.url).host : ""), entry);
+          make("span", `${this.phaseLabel(attempt.phase)} · ${this.statusLabel(attempt.status)}${attempt.httpStatus ? " (HTTP " + attempt.httpStatus + ")" : ""}`, entry);
+        }
+      }
+      if (group === "attention" && result.manual?.length) {
+        const box = details("打开来源网页继续处理", "sources");
+        for (const entry of result.manual) {
+          const entryRow = make("div", "", box, "zone-source-row");
+          make("span", `${this.sourceLabel(entry.source)} · ${new URL(entry.url).host}`, entryRow);
+          action(entryRow, "在浏览器打开", () => Zotero.launchURL(entry.url));
+          if (item) action(entryRow, "在 Zotero 内打开", () => this.openAccessPage(item, entry.url));
+        }
+      }
+      const actions = make("div", "", body, "zone-actions");
+      if (result.url) action(actions, "查看来源", () => Zotero.launchURL(result.url), "zone-link");
+      if (group === "attention" && item) {
+        action(actions, "ResearchGate 搜索", () => this.openResearchGate(item));
+        action(actions, "科研通求助", () => this.openAbleSci(item));
+        const retry = action(actions, "从链接重试", () => {
+          if (this.queue.running) return;
+          const input = { value: "" };
+          if (Services.prompt.prompt(win, "Zone", "粘贴该论文页面或可直接访问的 PDF 地址", input, null, {})) {
+            const url = this.C.httpURL(input.value.trim());
+            if (!url) { this.alert("请输入有效的 http 或 https 地址。"); return; }
+            this.manualURLs.set(item.id, url);
+            return this.fetch([item]).finally(() => this.manualURLs.delete(item.id));
+          }
+        }, "zone-link");
+        retry.disabled = queue.running;
+      }
+      if (!actions.childElementCount) actions.remove();
+    }
+  }
+
+  retryFailed() {
+    if (this.queue.running) return;
+    const items = this.queue.results.filter(x => !["downloaded", "exists", "missing_local"].includes(x.status)).map(x => Zotero.Items.get(x.itemID)).filter(Boolean);
+    // Honour Retry-After even on manual retry. A running batch cannot be restarted.
+    return this.fetch(items);
+  }
+
+  bindPreferences(win) {
+    const doc = win.document;
+    const form = doc.getElementById("zone-settings");
+    if (!form || form.dataset.bound) return;
+    form.dataset.bound = "true";
+    for (const button of form.querySelectorAll("[data-settings-tab]")) {
+      button.addEventListener("click", () => {
+        for (const tab of form.querySelectorAll("[data-settings-tab]")) tab.setAttribute("aria-pressed", String(tab === button));
+        for (const panel of form.querySelectorAll("[data-settings-panel]")) panel.hidden = panel.dataset.settingsPanel !== button.dataset.settingsTab;
+      });
+    }
+    doc.getElementById("zone-version").textContent = "Zone " + this.version + " · 适用于 Zotero 10（含 Beta）";
+    let settings;
+    try { settings = this.settings.read(); }
+    catch (error) { settings = ZoneSettings.defaults; doc.getElementById("zone-settings-message").textContent = error.message; }
+    for (const key of ["autoDownload", "builtin", "scihub", "researchgate"]) doc.getElementById("zone-" + key).checked = settings[key];
+    doc.getElementById("zone-timeout").value = settings.timeout;
+    doc.getElementById("zone-mirrors").value = settings.mirrors.join("\n");
+    doc.getElementById("zone-default-mirrors").addEventListener("click", () => {
+      doc.getElementById("zone-mirrors").value = ZoneSettings.defaults.mirrors.join("\n");
+      doc.getElementById("zone-settings-message").textContent = "已填入 .ru、.st 默认镜像，点击“保存设置”后生效。";
+    });
+    doc.getElementById("zone-save").addEventListener("click", () => {
+      const values = {};
+      for (const key of ["autoDownload", "builtin", "scihub", "researchgate"]) values[key] = doc.getElementById("zone-" + key).checked;
+      values.timeout = doc.getElementById("zone-timeout").value; values.mirrors = doc.getElementById("zone-mirrors").value;
+      try {
+        this.settings.save(values);
+        if (!values.autoDownload) { for (const value of this.pendingAuto.values()) clearTimeout(value.timer); this.pendingAuto.clear(); }
+        doc.getElementById("zone-settings-message").textContent = "设置已保存，将应用于后续条目。";
+      } catch (error) { doc.getElementById("zone-settings-message").textContent = error.message; }
+    });
+    doc.getElementById("zone-open-results").addEventListener("click", () => this.showResults());
+  }
+};

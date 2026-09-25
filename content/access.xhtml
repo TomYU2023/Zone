@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?xml-stylesheet href="chrome://global/skin/" type="text/css"?>
+<?xml-stylesheet href="chrome://zone/content/zone.css" type="text/css"?>
+<window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul" xmlns:html="http://www.w3.org/1999/xhtml" title="Zone · 来源网页" width="1120" height="840">
+  <script src="chrome://zotero/content/include.js" />
+  <script src="chrome://zotero/content/browserWindowShim.js" />
+  <script src="chrome://zone/content/access.js" />
+  <html:header class="zone-ui zone-browser-header">
+    <html:div class="zone-panel-heading"><html:span class="zone-icon-tile">PDF</html:span><html:div>
+      <html:h1 id="zone-access-title" /><html:p id="zone-access-host" />
+      <html:p id="zone-access-status" class="zone-browser-status" role="status">在此窗口完成网站要求的操作，再继续下载到条目。</html:p>
+    </html:div></html:div>
+    <html:div class="zone-actions"><html:button id="zone-access-retry" class="zone-primary">继续下载并附到条目</html:button></html:div>
+  </html:header>
+  <browser id="zone-access-browser" type="content" flex="1" remote="true" maychangeremoteness="true" disableglobalhistory="true" messagemanagergroup="zone-access" />
+</window>

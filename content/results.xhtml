@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /><title>Zone · PDF 批量获取</title>
+<link rel="stylesheet" href="chrome://zone/content/zone.css" /><script src="chrome://zone/content/results.js" /></head>
+<body class="zone-ui zone-window"><div class="zone-app">
+<aside class="zone-sidebar">
+  <div class="zone-brand"><img src="chrome://zone/content/icons/zone.svg" alt="" /><div><strong>Zone</strong><span>文献全文助手</span></div></div>
+  <nav aria-label="获取结果分类"><p class="zone-nav-label">当前批次</p><div class="zone-nav"><button data-filter="all" aria-pressed="true"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#grid" /></svg>全部文献<span class="zone-count" id="zone-count-all">0</span></button><button data-filter="downloaded" aria-pressed="false"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#check" /></svg>已下载<span class="zone-count" id="zone-count-downloaded">0</span></button><button data-filter="attention" aria-pressed="false"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#alert" /></svg>需处理<span class="zone-count" id="zone-count-attention">0</span></button><button data-filter="skipped" aria-pressed="false"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#clock" /></svg>已跳过<span class="zone-count" id="zone-count-skipped">0</span></button></div></nav>
+  <div class="zone-sidebar-bottom"><div class="zone-nav">
+    <button id="zone-preferences"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#settings" /></svg>获取设置</button>
+    <button id="zone-diagnostics"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#copy" /></svg><span id="zone-diagnostics-label">复制诊断信息</span></button>
+  </div><p class="zone-sidebar-note">找到的 PDF 会自动<br />附到对应文献条目。</p><p id="zone-result-version" class="zone-sidebar-note" /></div>
+</aside>
+<main class="zone-main">
+  <header class="zone-topbar"><div><h1>PDF 全文获取</h1><p class="zone-muted zone-small">多选文献，一次获取并自动导入。</p></div>
+    <button id="zone-fetch-selected" class="zone-primary"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#download" /></svg><span id="zone-fetch-label">获取选中文献</span></button>
+  </header>
+  <div class="zone-content">
+    <section class="zone-card zone-progress-card" id="zone-progress-card" aria-label="批量获取进度">
+      <div class="zone-progress-heading"><strong id="zone-batch-state">准备就绪</strong><span id="zone-progress-label">0 / 0</span></div>
+      <progress id="zone-progress" max="100" value="0" aria-label="已处理比例" />
+      <p id="zone-summary" class="zone-summary" role="status" />
+      <div class="zone-progress-footer"><p id="zone-activity">在 Zotero 文献列表中选中条目后，即可开始。</p><button id="zone-cancel">取消获取</button></div>
+    </section>
+    <p id="zone-warning" class="zone-warning" role="status" />
+    <div class="zone-list-toolbar"><h2><span id="zone-filter-title" style="font:inherit;color:inherit;margin:0;">全部文献</span><span id="zone-visible-count" /></h2>
+      <label class="zone-search"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#search" /></svg><span class="zone-visually-hidden">搜索本批文献标题</span><input id="zone-search" type="search" placeholder="搜索本批文献" /></label>
+    </div>
+    <div id="zone-results" />
+    <div class="zone-actions"><button id="zone-retry" class="zone-link">重试未成功条目</button></div>
+    <p class="zone-footnote">按住 Ctrl（Mac 为 ⌘）多选，Shift 连续选择。关闭此窗口后，获取任务仍会继续。</p>
+  </div>
+</main></div></body></html>

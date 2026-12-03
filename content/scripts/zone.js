@@ -1,4 +1,4 @@
-/* global Zotero, Services, ChromeUtils, IOUtils, PathUtils, ZoneCore, ZoneEngine, ZoneSettings, ZoneHandoff, ZoneTransport, ZoneRender, ZoneUI, ZoneBibliometrics */
+/* global Zotero, Services, ChromeUtils, IOUtils, PathUtils, ZoneCore, ZoneEngine, ZoneSettings, ZoneHandoff, ZoneTransport, ZoneRender, ZoneUI, ZoneBibliometrics, ZoneResearchTools */
 "use strict";
 var ZoneApp = class {
   constructor({ id, version, rootURI }) {
@@ -32,6 +32,15 @@ var ZoneApp = class {
       label: "Zone", src: this.rootURI + "content/preferences.xhtml",
       image: this.rootURI + "content/icons/zone.svg" });
     try { await this.startMetrics(); } catch (error) { Zotero.logError(error); }
+    this.research = new ZoneResearchTools.ResearchTools(this);
+    this.researchColumns = [];
+    try {
+      for (const column of this.research.columns()) {
+        const key = await Zotero.ItemTreeManager.registerColumn(column);
+        if (key) this.researchColumns.push(key);
+      }
+      this.research.start();
+    } catch (error) { Zotero.logError(error); }
     this.registerMenus();
     this.observerID = Zotero.Notifier.registerObserver({ notify: (...args) => this.notify(...args) }, ["item"], "zone-pdf");
     Zotero.debug(`[Zone ${this.version}] ready on Zotero ${Zotero.version}`);
@@ -42,7 +51,9 @@ var ZoneApp = class {
     this.cancel();
     this.metricsController?.abort();
     await this.metricsJob?.catch(() => {});
-    for (const key of this.metricColumns || []) Zotero.ItemTreeManager.unregisterColumn(key);
+    await this.metricsWrite?.catch(() => {});
+    this.research?.stop();
+    for (const key of [...(this.metricColumns || []), ...(this.researchColumns || [])]) Zotero.ItemTreeManager.unregisterColumn(key);
     if (this.observerID) Zotero.Notifier.unregisterObserver(this.observerID);
     for (const id of this.menuIDs) Zotero.MenuManager.unregisterMenu(id);
     this.menuIDs = [];
@@ -72,12 +83,11 @@ var ZoneApp = class {
         credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
         signal: win.AbortSignal.any([signal, win.AbortSignal.timeout(12000)]),
       });
-      if (response.status === 404 && url.hostname === "api.crossref.org") return null;
-      if (!response.ok) throw Object.assign(new Error("指标服务请求失败"), { status: response.status });
-      const data = await response.json();
       // Pace each provider independently during multi-item refreshes.
       await new Promise(resolve => setTimeout(resolve, 350));
-      return data;
+      if (response.status === 404 && url.hostname === "api.crossref.org") return null;
+      if (!response.ok) throw Object.assign(new Error("指标服务请求失败"), { status: response.status, publicMessage: "HTTP " + response.status });
+      return response.json();
     });
     this.metricColumns = [];
     for (const column of ZoneBibliometrics.columns(this.metrics, this.id)) {
@@ -87,28 +97,64 @@ var ZoneApp = class {
     }
   }
 
+  saveMetrics() {
+    const before = this.metricsWrite || Promise.resolve();
+    this.metricsWrite = before.catch(() => {}).then(() => IOUtils.writeJSON(
+      this.metricsPath, this.metrics.data, { tmpPath: this.metricsPath + ".tmp" }));
+    return this.metricsWrite;
+  }
+
+  redrawItems(ids) { return Zotero.Notifier.trigger("refresh", "item", ids, {}, true); }
+
+  async refreshVisibleMetrics(useSelection = false) {
+    const pane = Zotero.getActiveZoteroPane();
+    const collection = pane?.getSelectedCollection();
+    const items = useSelection ? this.selectedItems() : (collection ? this.parentItems(await collection.getChildItems()) : []);
+    return this.refreshMetrics(items);
+  }
+
   async refreshMetrics(items) {
+    items = this.parentItems(items).filter(item => !item.deleted);
+    if (!items.length) throw new Error("请先选中文献或打开一个分类。");
     if (this.metricsJob) throw new Error("正在更新文献指标，请稍候。");
     const win = Zotero.getMainWindow();
     const controller = this.metricsController = new win.AbortController();
-    const key = this.settings.get("easyScholarKey") || "";
+    const key = String(this.settings.get("easyScholarKey") || "").trim();
+    const progress = new Zotero.ProgressWindow({ closeOnClick: false });
+    progress.changeHeadline("Zone · 更新文献指标");
+    const line = new progress.ItemProgress("journalArticle", "正在准备");
+    progress.show();
     this.metricsJob = (async () => {
-      const { journals, citations } = await this.metrics.update(items, key, controller.signal);
+      const { journals, citations } = await this.metrics.update(items, key, controller.signal, ({ done, total }) => {
+        line.setText(total ? `已完成 ${done} / ${total} 次查询` : "所选条目没有可查询的 DOI 或期刊名");
+        line.setProgress(total ? Math.floor(done / total * 100) : 100);
+      });
       if (!this.alive) return;
       let cacheNote = "";
       if (journals.updated || citations.updated) {
-        try { await IOUtils.writeJSON(this.metricsPath, this.metrics.data, { tmpPath: this.metricsPath + ".tmp" }); }
+        try { await this.saveMetrics(); }
         catch { cacheNote = "\n本地缓存保存失败，本次结果仅保留到 Zotero 关闭。"; }
-        await Zotero.Notifier.trigger("refresh", "item", items.map(item => item.id), {}, true);
+        const journalKey = item => ZoneBibliometrics.journalName(item).toLowerCase();
+        const journalKeys = new Set(items.map(journalKey).filter(Boolean));
+        // Journal results apply to every visible article from the same publication.
+        const visible = Zotero.getActiveZoteroPane()?.itemsView?.getSortedItems() || [];
+        const ids = new Set(items.map(item => item.id));
+        if (journals.updated) for (const item of visible) {
+          if (journalKeys.has(journalKey(item))) ids.add(item.id);
+        }
+        await this.redrawItems([...ids]);
       }
-      const summary = stats => `更新 ${stats.updated} 项，未查到 ${stats.missing} 项，查询失败 ${stats.errors} 项`;
+      line.setText("指标查询结束");
+      line.setProgress(100);
+      const summary = stats => `更新 ${stats.updated} 项，未查到 ${stats.missing} 项，查询失败 ${stats.errors} 项`
+        + (stats.skipped ? `，未继续查询 ${stats.skipped} 项` : "") + (stats.issue ? `（${stats.issue}）` : "");
       if (this.alive) this.alert(
         (key ? "期刊标签：" + summary(journals) : "期刊标签：请先在 Zone 设置填写 EasyScholar 密钥。")
         + "\nCrossref 被引数：" + summary(citations) + cacheNote
       );
     })();
     try { await this.metricsJob; }
-    finally { this.metricsJob = null; this.metricsController = null; }
+    finally { progress.startCloseTimer(1200); this.metricsJob = null; this.metricsController = null; }
   }
 
   metadata(item) {
@@ -634,6 +680,8 @@ var ZoneApp = class {
         if (visible) context.setVisible(visible(context));
       },
       onCommand: (_event, context) => Promise.resolve().then(() => callback(context)).catch(error => this.alert(error.message)) });
+    const submenu = (label, menus) => ({ menuType: "submenu", menus,
+      onShowing: (_event, context) => context.menuElem.setAttribute("label", label) });
     const selected = context => this.selectedItems(context);
     menu("main/library/item", "items", [
       action(context => selected(context).length > 1 ? `Zone · 批量获取选中的 ${selected(context).length} 篇 PDF` : "Zone · 获取此文献的 PDF",
@@ -641,7 +689,15 @@ var ZoneApp = class {
       action("Zone · ResearchGate 搜索此文献", context => this.openResearchGate(selected(context)[0]), context => selected(context).length === 1),
       action("Zone · 科研通填写 DOI 求助", context => this.openAbleSci(selected(context)[0]), context => selected(context).length === 1),
       action("Zone · 更新期刊标签与被引数", context => this.refreshMetrics(selected(context)),
-        context => this.metricColumns?.length === 2 && selected(context).length > 0)
+        context => this.metricColumns?.length === 2 && selected(context).length > 0),
+      submenu("Zone · 文献工具", [
+        action("添加 #标签", context => this.research.addTags(selected(context)), context => selected(context).length > 0),
+        submenu("评级", [1, 2, 3, 4, 5, 0].map(value =>
+          action(value ? "★".repeat(value) : "清除评级", context => this.research.setRating(selected(context), value),
+            context => !!this.metrics && selected(context).length > 0))),
+        action("引至 Word", context => this.research.citeInWord(selected(context)), context => selected(context).length > 0),
+        action("查看参考文献", context => this.research.openList("references", selected(context)[0]), context => selected(context).length === 1),
+      ]),
     ]);
     menu("main/menubar/tools", "tools", [
       action("Zone · 批量获取选中文献的 PDF", context => this.fetchSelected(context)),
@@ -653,6 +709,8 @@ var ZoneApp = class {
         await this.fetch(items);
       }),
       action("Zone · 查看获取结果", () => this.showResults()),
+      action("Zone · 刷新当前分类的期刊标签与被引数", () => this.refreshVisibleMetrics()),
+      action("Zone · 查看 Word 已引文献", () => this.research.openList("word")),
       action("Zone · 设置", () => this.openPreferences()),
       action("Zone · 取消获取", () => this.cancel())
     ]);
@@ -838,6 +896,24 @@ var ZoneApp = class {
     doc.getElementById("zone-mirrors").value = settings.mirrors.join("\n");
     const scholarKey = doc.getElementById("zone-easyscholar-key");
     scholarKey.value = this.settings.get("easyScholarKey") || "";
+    const metricsMessage = doc.getElementById("zone-metrics-message");
+    const testKey = doc.getElementById("zone-test-easyscholar");
+    testKey.addEventListener("click", async () => {
+      const key = scholarKey.value.trim();
+      if (!key) { metricsMessage.textContent = "请先填入 EasyScholar 密钥。"; return; }
+      testKey.disabled = true;
+      metricsMessage.textContent = "正在测试 EasyScholar…";
+      try {
+        const controller = new (Zotero.getMainWindow().AbortController)();
+        const tags = await this.metrics.fetchJournal("Journal of Business Research", key, controller.signal);
+        metricsMessage.textContent = tags.length ? "连接成功 · " + tags.join(" · ") : "连接成功，测试期刊未返回标签。";
+      } catch (error) { metricsMessage.textContent = error.publicMessage || "连接失败，请检查网络和密钥。"; }
+      finally { testKey.disabled = false; }
+    });
+    doc.getElementById("zone-refresh-metrics").addEventListener("click", () => {
+      this.settings.set("easyScholarKey", scholarKey.value.trim());
+      this.refreshVisibleMetrics(true).catch(error => { metricsMessage.textContent = error.message; });
+    });
     doc.getElementById("zone-default-mirrors").addEventListener("click", () => {
       doc.getElementById("zone-mirrors").value = ZoneSettings.defaults.mirrors.join("\n");
       doc.getElementById("zone-settings-message").textContent = "已填入 .ru、.st 默认镜像，点击“保存设置”后生效。";

@@ -23,7 +23,13 @@
   }
 
   function journalTags(payload) {
-    if (payload?.code !== 200) throw new Error("EasyScholar 拒绝了查询");
+    if (Number(payload?.code) !== 200) {
+      const code = Number(payload?.code);
+      throw Object.assign(new Error("EasyScholar 拒绝了查询"), {
+        publicMessage: Number.isInteger(code) ? "EasyScholar 返回代码 " + code : "EasyScholar 返回格式异常",
+        stop: true,
+      });
+    }
     const rank = payload.data?.officialRank;
     const fields = rank?.all ?? rank?.select;
     if (!fields || typeof fields !== "object" || Array.isArray(fields)) return [];
@@ -39,7 +45,8 @@
 
   class Metrics {
     constructor(data, request) {
-      this.data = { journals: { __proto__: null, ...data?.journals }, counts: { __proto__: null, ...data?.counts } };
+      this.data = { journals: { __proto__: null, ...data?.journals }, counts: { __proto__: null, ...data?.counts },
+        ratings: { __proto__: null, ...data?.ratings } };
       this.request = request;
     }
 
@@ -54,7 +61,14 @@
       return Number.isSafeInteger(count) && count >= 0 ? String(count).padStart(16, "0") : "";
     }
 
-    async update(items, key, signal) {
+    async fetchJournal(name, key, signal) {
+      const url = new URL("https://www.easyscholar.cc/open/getPublicationRank");
+      url.searchParams.set("secretKey", key);
+      url.searchParams.set("publicationName", name);
+      return journalTags(await this.request(url, signal));
+    }
+
+    async update(items, key, signal, onProgress = () => {}) {
       const journals = new Map();
       const dois = new Set();
       for (const item of items) {
@@ -63,26 +77,27 @@
         const doi = doiKey(item);
         if (doi) dois.add(doi);
       }
+      let done = 0;
+      const total = journals.size + dois.size;
+      onProgress({ done, total });
+      const advance = () => onProgress({ done: ++done, total });
       const [journalResult, citationResult] = await Promise.all([
         this.lookup(journals, this.data.journals, async name => {
-          const url = new URL("https://www.easyscholar.cc/open/getPublicationRank");
-          url.searchParams.set("secretKey", key);
-          url.searchParams.set("publicationName", name);
-          const tags = journalTags(await this.request(url, signal));
+          const tags = await this.fetchJournal(name, key, signal);
           return tags.length ? tags : undefined;
-        }, signal),
+        }, signal, advance),
         this.lookup(Array.from(dois, doi => [doi, doi]), this.data.counts, async doi => {
           const url = new URL("https://api.crossref.org/works/" + encodeURIComponent(doi));
           const message = (await this.request(url, signal))?.message;
           const count = message?.["is-referenced-by-count"];
           if (String(message?.DOI).toLowerCase() === doi && Number.isSafeInteger(count) && count >= 0) return count;
-        }, signal),
+        }, signal, advance),
       ]);
       return { journals: journalResult, citations: citationResult };
     }
 
-    async lookup(entries, cache, query, signal) {
-      const result = { updated: 0, missing: 0, errors: 0 };
+    async lookup(entries, cache, query, signal, advance) {
+      const result = { updated: 0, missing: 0, errors: 0, skipped: 0 };
       for (const [key, value] of entries) {
         if (signal?.aborted) break;
         try {
@@ -93,9 +108,13 @@
         } catch (error) {
           if (signal?.aborted) break;
           result.errors++;
-          if ([401, 403, 429].includes(error?.status)) break;
+          result.issue ||= error.publicMessage || (error.status ? "HTTP " + error.status : "网络请求失败或超时");
+          if (error.stop || [401, 403, 429].includes(error.status)) break;
+        } finally {
+          if (!signal?.aborted) advance();
         }
       }
+      result.skipped = (entries.size ?? entries.length) - result.updated - result.missing - result.errors;
       return result;
     }
   }
@@ -131,5 +150,5 @@
     ];
   }
 
-  return { Metrics, columns };
+  return { Metrics, columns, doiKey, journalName };
 });

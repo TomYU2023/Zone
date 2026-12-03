@@ -53,3 +53,15 @@ test("citation refresh works without EasyScholar and never overwrites a count wi
   assert.equal(cache.citations(b), "");
   assert.equal(result.journals.updated, 0);
 });
+
+test("metrics report source-level progress and identify a key rejected by EasyScholar", async () => {
+  const M = metrics();
+  const events = [];
+  const cache = new M.Metrics({}, async url => {
+    if (url.hostname === "www.easyscholar.cc") return { code: 40005, data: null };
+    return { message: { DOI: "10.1234/x", "is-referenced-by-count": 3 } };
+  });
+  const result = await cache.update([item("Example", "10.1234/x")], "fixture", undefined, progress => events.push(progress));
+  assert.equal(result.journals.issue, "EasyScholar 返回代码 40005");
+  assert.deepEqual(events.at(-1), { done: 2, total: 2 });
+});

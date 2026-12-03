@@ -22,5 +22,6 @@ Zone 是一款面向 Zotero 10 的插件，支持 PDF 获取、ResearchGate 搜�
 
 ## 版本与许可证
 
+- 1.3.4 恢复 Zotero 10 Beta 安装时必填的更新地址声明。通过 XPI 手动安装。
 - 1.3.3 新增期刊标签和被引数。
 - [MIT 许可证](LICENSE)

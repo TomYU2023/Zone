@@ -12,7 +12,7 @@ async function startup({ id, version, rootURI }) {
   const { setTimeout, clearTimeout } = ChromeUtils.importESModule("resource://gre/modules/Timer.sys.mjs");
   appScope = { Zotero, Services, ChromeUtils, IOUtils, PathUtils, TextDecoder, DOMParser, URL, setTimeout, clearTimeout };
   try {
-    for (const name of ["core", "settings", "engine", "handoff", "transport", "render", "ui", "zone"]) Services.scriptloader.loadSubScript(rootURI + "content/scripts/" + name + ".js", appScope);
+    for (const name of ["core", "settings", "engine", "handoff", "transport", "render", "ui", "bibliometrics", "zone"]) Services.scriptloader.loadSubScript(rootURI + "content/scripts/" + name + ".js", appScope);
     app = new appScope.ZoneApp({ id, version, rootURI });
     Zotero.zone = app;
     await app.startup();
@@ -29,7 +29,7 @@ function onMainWindowLoad() {}
 function onMainWindowUnload() {}
 
 async function shutdown(_data, reason) {
-  if (reason === APP_SHUTDOWN) { app?.cancel(); return; }
+  if (reason === APP_SHUTDOWN) { app?.cancel(); app?.metricsController?.abort(); return; }
   if (app) await app.shutdown();
   if (Zotero.zone === app) delete Zotero.zone;
   app = null; appScope = null;

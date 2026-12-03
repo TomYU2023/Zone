@@ -1,7 +1,7 @@
 <vbox xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul" onload="Zotero.zone.hooks.onPrefsEvent('load', { window })">
 <section xmlns="http://www.w3.org/1999/xhtml" id="zone-settings" class="zone-ui zone-settings">
 <link rel="stylesheet" href="chrome://zone/content/zone.css" />
-<header class="zone-settings-top"><img src="chrome://zone/content/icons/zone.svg" alt="" /><div><h1>PDF 获取设置</h1><p>选择全文来源，设置自动下载与导入。</p></div></header>
+<header class="zone-settings-top"><img src="chrome://zone/content/icons/zone.svg" alt="" /><div><h1>Zone 设置</h1><p>管理 PDF 获取与文献指标。</p></div></header>
 <div class="zone-prefs-shell">
   <nav aria-label="设置分类"><p class="zone-nav-label">偏好与来源</p><div class="zone-nav"><button data-settings-tab="general" aria-pressed="true"><span class="zone-icon-tile "><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#settings" /></svg></span>通用偏好</button><button data-settings-tab="builtin" aria-pressed="false"><span class="zone-icon-tile zone-green"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#globe" /></svg></span>开放全文</button><button data-settings-tab="scihub" aria-pressed="false"><span class="zone-icon-tile zone-purple">S</span>Sci-Hub</button><button data-settings-tab="researchgate" aria-pressed="false"><span class="zone-icon-tile zone-green">RG</span>ResearchGate</button><button data-settings-tab="ablesci" aria-pressed="false"><span class="zone-icon-tile zone-orange">研</span>科研通</button></div></nav>
   <div>
@@ -12,6 +12,9 @@
       <p class="zone-section-label">下载设置</p>
       <div class="zone-field"><label for="zone-timeout">网络超时<small>等待响应的时长，单位为秒。</small></label><input type="number" id="zone-timeout" min="5" max="120" /></div>
       <p class="zone-help">已有 PDF 自动跳过。多选文献后，右键选择“批量获取选中的 N 篇 PDF”，找到的全文会附到每篇文献下。</p>
+      <p class="zone-section-label">文献指标</p>
+      <div class="zone-field"><label for="zone-easyscholar-key">EasyScholar 密钥<small>用于期刊标签，仅保存在本机 Zotero 设置中。</small></label><input type="password" id="zone-easyscholar-key" autocomplete="off" spellcheck="false" /></div>
+      <p class="zone-help">选中文献后，右键选择「Zone · 更新期刊标签与被引数」。被引数按 DOI 查询 Crossref，无需密钥。</p>
     </section>
     <section id="zone-panel-builtin" data-settings-panel="builtin" class="zone-card zone-pref-panel" hidden="hidden">
       <div class="zone-panel-heading"><span class="zone-icon-tile zone-green"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#globe" /></svg></span><div><h2>开放全文</h2><p>从开放全文服务、条目链接和出版社页面查找。</p></div></div>

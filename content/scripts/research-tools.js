@@ -69,6 +69,7 @@
       this.app = app;
       this.citationText = new Map();
       this.readerNodes = new Set();
+      this.translations = new Map();
       this.readerHandlers = [
         ["renderToolbar", event => this.readerToolbar(event)],
         ["renderTextSelectionPopup", event => this.translationButton(event)],
@@ -79,7 +80,29 @@
       const pluginID = this.app.id;
       return [
         { pluginID, dataKey: "hashtags", label: "#标签", width: "180",
-          dataProvider: item => item.isRegularItem() ? item.getTags().map(tag => tag.tag).filter(tag => tag.startsWith("#")).join("  ") : "" },
+          dataProvider: item => item.isRegularItem() ? item.getTags().map(tag => tag.tag).filter(tag => tag.startsWith("#")).join("\t") : "",
+          renderCell: (_index, data, column, _first, doc) => {
+            const cell = doc.createElement("span");
+            cell.className = "cell " + column.className;
+            if (!data) return cell;
+            cell.title = data.replace(/\t/g, " · ");
+            if (this.app.settings.get("tagBackgroundEnabled") === false) {
+              cell.textContent = cell.title;
+              return cell;
+            }
+            const pref = this.app.settings.get("tagBackground") || "#3979c6";
+            const color = /^#[\da-f]{6}$/i.test(pref) ? pref : "#3979c6";
+            cell.style.cssText = "display:inline-flex; align-items:center; gap:5px; overflow:hidden;";
+            for (const tag of data.split("\t").slice(0, 25)) {
+              const badge = doc.createElement("span");
+              badge.textContent = tag;
+              badge.style.cssText = "flex:none; border-radius:5px; padding:0 6px; line-height:1.35;"
+                + "background:color-mix(in srgb," + color + " 24%, transparent);"
+                + "outline:1px solid color-mix(in srgb," + color + " 24%, transparent); outline-offset:-1px;";
+              cell.appendChild(badge);
+            }
+            return cell;
+          } },
         { pluginID, dataKey: "reading-rating", label: "评级", width: "95", sortReverse: true,
           dataProvider: item => String(this.rating(item) || ""),
           renderCell: (_index, data, column, _first, doc) => {
@@ -103,6 +126,8 @@
 
     stop() {
       clearTimeout(this.timer);
+      clearTimeout(this.translateTimer);
+      this.translations.clear();
       for (const [type, handler] of this.readerHandlers) Zotero.Reader.unregisterEventListener(type, handler);
       for (const node of this.readerNodes) node.remove();
       this.readerNodes.clear();
@@ -230,17 +255,32 @@
       const output = doc.createElement("div");
       output.setAttribute("role", "status");
       output.style.cssText = "white-space:pre-wrap; max-height:10em; overflow:auto; padding:4px; user-select:text;";
-      button.textContent = "Zone · 译为中文";
+      button.textContent = "Zone · 翻译选区";
       button.title = "点击后将所选文字发送给 MyMemory";
-      button.addEventListener("click", async () => {
+      const run = async () => {
+        if (!this.app.alive || !container.isConnected || button.disabled) return;
         button.disabled = true;
         output.textContent = "正在翻译…";
-        try { output.textContent = await this.translate(text); }
-        catch (error) { output.textContent = error.message; }
+        try {
+          output.textContent = await this.translate(text);
+          button.hidden = true;
+        } catch (error) {
+          output.textContent = error.message;
+          button.textContent = "重试翻译";
+          button.hidden = false;
+        }
         finally { button.disabled = false; }
-      });
-      container.append(button, output);
+      };
+      button.addEventListener("click", run);
+      container.append(output, button);
       this.addReaderNode(append, container);
+      const automatic = this.app.settings.get("autoTranslate") !== false;
+      button.hidden = automatic;
+      clearTimeout(this.translateTimer);
+      if (automatic) {
+        output.textContent = "Zone · 正在准备翻译…";
+        this.translateTimer = setTimeout(run, 450);
+      }
     }
 
     async requestJSON(url) {
@@ -256,19 +296,30 @@
 
     async translate(text) {
       if (text.length > 4500) throw new Error("选区太长，请分段选中后再翻译。");
-      const translated = [];
-      for (const chunk of translationChunks(text)) {
-        const url = new URL("https://api.mymemory.translated.net/get");
-        url.searchParams.set("q", chunk);
-        url.searchParams.set("langpair", "en|zh-CN");
-        const data = await this.requestJSON(url);
-        const value = data?.responseData?.translatedText;
-        if (Number(data?.responseStatus) !== 200 || typeof value !== "string" || !value.trim()) {
-          throw new Error("翻译服务未返回结果，或免费额度已用完。");
+      const from = this.app.settings.get("translateFrom") || "en";
+      const to = this.app.settings.get("translateTo") || "zh-CN";
+      if (from === to) throw new Error("请在 Zone 设置中选择不同的原文语言和译文语言。");
+      const key = JSON.stringify([from, to, text]);
+      if (this.translations.has(key)) return this.translations.get(key);
+      const job = (async () => {
+        const translated = [];
+        for (const chunk of translationChunks(text)) {
+          const url = new URL("https://api.mymemory.translated.net/get");
+          url.searchParams.set("q", chunk);
+          url.searchParams.set("langpair", from + "|" + to);
+          const data = await this.requestJSON(url);
+          const value = data?.responseData?.translatedText;
+          if (Number(data?.responseStatus) !== 200 || typeof value !== "string" || !value.trim()) {
+            throw new Error("翻译服务未返回结果，或免费额度已用完。");
+          }
+          translated.push(value.trim());
         }
-        translated.push(value.trim());
-      }
-      return translated.join(" ");
+        return translated.join(" ");
+      })();
+      if (this.translations.size >= 80) this.translations.delete(this.translations.keys().next().value);
+      this.translations.set(key, job);
+      try { return await job; }
+      catch (error) { this.translations.delete(key); throw error; }
     }
 
     async references(item) {

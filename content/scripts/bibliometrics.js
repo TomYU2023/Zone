@@ -144,7 +144,7 @@
     return [
       { pluginID, dataKey: "journal-metrics", label: "期刊标签", width: "280", dataProvider: item => metrics.journal(item),
         renderCell: (_index, data, column, _first, doc) => render(data, column, doc, false) },
-      { pluginID, dataKey: "crossref-cited-by", label: "被引数（Crossref）", width: "132", sortReverse: true,
+      { pluginID, dataKey: "crossref-cited-by", label: "被引数", width: "105", sortReverse: true,
         dataProvider: item => metrics.citations(item),
         renderCell: (_index, data, column, _first, doc) => render(data, column, doc, true) },
     ];

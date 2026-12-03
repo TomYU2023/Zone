@@ -1,4 +1,4 @@
-/* global Zotero, Services, ChromeUtils, IOUtils, PathUtils, ZoneCore, ZoneEngine, ZoneSettings, ZoneHandoff, ZoneTransport, ZoneRender, ZoneUI, ZoneBibliometrics, ZoneResearchTools */
+/* global Zotero, Services, ChromeUtils, IOUtils, PathUtils, ZoneCore, ZoneEngine, ZoneSettings, ZoneHandoff, ZoneTransport, ZoneRender, ZoneUI, ZoneBibliometrics, ZoneResearchTools, ZoneMetadataTools, ZoneWorkflow */
 "use strict";
 var ZoneApp = class {
   constructor({ id, version, rootURI }) {
@@ -33,6 +33,8 @@ var ZoneApp = class {
       image: this.rootURI + "content/icons/zone.svg" });
     try { await this.startMetrics(); } catch (error) { Zotero.logError(error); }
     this.research = new ZoneResearchTools.ResearchTools(this);
+    this.metadataTools = new ZoneMetadataTools.MetadataTools(this);
+    this.workflow = new ZoneWorkflow.Workflow(this);
     this.researchColumns = [];
     try {
       for (const column of this.research.columns()) {
@@ -41,8 +43,9 @@ var ZoneApp = class {
       }
       this.research.start();
     } catch (error) { Zotero.logError(error); }
+    this.workflow.start();
     this.registerMenus();
-    this.observerID = Zotero.Notifier.registerObserver({ notify: (...args) => this.notify(...args) }, ["item"], "zone-pdf");
+    this.observerID = Zotero.Notifier.registerObserver({ notify: (...args) => this.notify(...args) }, ["item", "collection"], "zone");
     Zotero.debug(`[Zone ${this.version}] ready on Zotero ${Zotero.version}`);
   }
 
@@ -53,6 +56,7 @@ var ZoneApp = class {
     await this.metricsJob?.catch(() => {});
     await this.metricsWrite?.catch(() => {});
     this.research?.stop();
+    this.workflow?.stop();
     for (const key of [...(this.metricColumns || []), ...(this.researchColumns || [])]) Zotero.ItemTreeManager.unregisterColumn(key);
     if (this.observerID) Zotero.Notifier.unregisterObserver(this.observerID);
     for (const id of this.menuIDs) Zotero.MenuManager.unregisterMenu(id);
@@ -618,7 +622,7 @@ var ZoneApp = class {
 
   copyDiagnostics() { Zotero.Utilities.Internal.copyTextToClipboard(JSON.stringify(this.diagnostics(), null, 2)); }
 
-  async fetch(items, { show = true } = {}) {
+  async fetch(items, { show = true, offerHelp = show } = {}) {
     if (!this.alive) return [];
     const parents = this.parentItems(items);
     if (!parents.length) return [];
@@ -634,7 +638,11 @@ var ZoneApp = class {
     }
     const completion = this.queue.add(parents);
     if (show) this.showResults();
-    return completion;
+    const rows = await completion;
+    if (offerHelp) {
+      try { this.workflow?.offerHelp(completion, rows, parents); } catch (error) { Zotero.logError(error); }
+    }
+    return rows;
   }
 
   cancel() {
@@ -645,7 +653,10 @@ var ZoneApp = class {
   }
 
   notify(event, type, ids) {
-    if (!this.alive || type !== "item") return;
+    if (!this.alive) return;
+    if (type === "collection") { this.workflow?.renderAllFavorites(); return; }
+    if (type !== "item") return;
+    if (event === "add") this.workflow?.onItemsAdded(ids).catch(error => Zotero.logError(error));
     let automatic;
     try { automatic = this.settings.read().autoDownload; } catch { return; }
     if (!automatic) return;
@@ -690,6 +701,8 @@ var ZoneApp = class {
       action("Zone · 科研通填写 DOI 求助", context => this.openAbleSci(selected(context)[0]), context => selected(context).length === 1),
       action("Zone · 更新期刊标签与被引数", context => this.refreshMetrics(selected(context)),
         context => this.metricColumns?.length === 2 && selected(context).length > 0),
+      action("Zone · 提取 DOI 到剪贴板", context => this.metadataTools.copyDOIs(selected(context)),
+        context => this.settings.get("doiCopyEnabled") !== false && selected(context).length > 0),
       submenu("Zone · 文献工具", [
         action("添加 #标签", context => this.research.addTags(selected(context)), context => selected(context).length > 0),
         submenu("评级", [1, 2, 3, 4, 5, 0].map(value =>
@@ -698,6 +711,22 @@ var ZoneApp = class {
         action("引至 Word", context => this.research.citeInWord(selected(context)), context => selected(context).length > 0),
         action("查看参考文献", context => this.research.openList("references", selected(context)[0]), context => selected(context).length === 1),
       ]),
+      submenu("Zone · 修复文献", [
+        action("修复文献格式", context => this.metadataTools.open("repair", selected(context)), context => selected(context).length > 0),
+        action("更新原始元数据", context => this.metadataTools.open("update", selected(context)), context => selected(context).length > 0),
+        action("查找并补全 DOI", context => this.metadataTools.open("discover", selected(context)), context => selected(context).length > 0),
+        action("获取短 DOI", context => {
+          if (!Services.prompt.confirm(Zotero.getMainWindow(), "Zone · 短 DOI", "DOI 基金会可能会为所选 DOI 创建公开的短别名。继续查询？")) return;
+          this.metadataTools.open("short", selected(context));
+        }, context => selected(context).length > 0),
+        action("编辑标题富文本", context => this.metadataTools.open("title", selected(context)), context => selected(context).length === 1),
+      ]),
+    ]);
+    menu("main/library/collection", "favorites", [
+      action(context => this.workflow.favoriteIDs().includes(this.workflow.collection(context)?.id)
+        ? "Zone · 从我最喜欢移除" : "Zone · 置顶到我最喜欢",
+      context => this.workflow.toggleFavorite(this.workflow.collection(context)),
+      context => this.settings.get("favoritesEnabled") !== false && !!this.workflow.collection(context)),
     ]);
     menu("main/menubar/tools", "tools", [
       action("Zone · 批量获取选中文献的 PDF", context => this.fetchSelected(context)),
@@ -914,6 +943,44 @@ var ZoneApp = class {
       this.settings.set("easyScholarKey", scholarKey.value.trim());
       this.refreshVisibleMetrics(true).catch(error => { metricsMessage.textContent = error.message; });
     });
+    const extraChecks = {
+      autoTranslate:true, tagBackgroundEnabled:true, annotationNames:true, annotationTag:false, favoritesEnabled:true,
+      pdfHelpPopup:true, doiCopyEnabled:true, metaClean:true, metaLayout:true, metaLanguage:true,
+      metaDuplicates:true, metaTitleCase:false, metaAuthors:false, metaOverwrite:false, metaFindDOI:true, metaChangeType:false,
+      metaExtra:false, metaFormula:false, metaAbbreviation:true,
+    };
+    const extraFields = {
+      translateFrom:"en", translateTo:"zh-CN", tagBackground:"#3979c6", doiCopyFormat:"prefix",
+      metaPlaces:"", metaJournals:"",
+    };
+    const annotationNames = this.workflow.names();
+    const annotationTypes = ["highlight", "underline", "note", "image", "text", "ink"];
+    const enabledTypes = new Set(String(this.settings.get("annotationTagTypes") ?? "highlight,underline").split(","));
+    for (const [key, initial] of Object.entries(extraChecks)) doc.getElementById("zone-" + key).checked = this.settings.get(key) ?? initial;
+    for (const [key, initial] of Object.entries(extraFields)) doc.getElementById("zone-" + key).value = this.settings.get(key) ?? initial;
+    for (const { key, name, color } of annotationNames) {
+      const input = doc.getElementById("zone-annotation-" + key);
+      input.value = name;
+      input.style.borderInlineStartColor = color;
+    }
+    for (const type of annotationTypes) doc.getElementById("zone-annotation-type-" + type).checked = enabledTypes.has(type);
+    const favorites = doc.getElementById("zone-favorite-list");
+    const renderFavorites = () => {
+      favorites.replaceChildren();
+      const ids = this.workflow.favoriteIDs();
+      let visible = 0;
+      for (const id of ids) {
+        const collection = Zotero.Collections.get(id);
+        if (!collection || collection.deleted) continue;
+        visible++;
+        const button = doc.createElementNS("http://www.w3.org/1999/xhtml", "button");
+        button.textContent = "取消置顶 · " + collection.name;
+        button.addEventListener("click", () => { this.workflow.toggleFavorite(collection); renderFavorites(); });
+        favorites.appendChild(button);
+      }
+      if (!visible) favorites.textContent = "尚未置顶分类。可在分类右键菜单中添加。";
+    };
+    renderFavorites();
     doc.getElementById("zone-default-mirrors").addEventListener("click", () => {
       doc.getElementById("zone-mirrors").value = ZoneSettings.defaults.mirrors.join("\n");
       doc.getElementById("zone-settings-message").textContent = "已填入 .ru、.st 默认镜像，点击“保存设置”后生效。";
@@ -925,6 +992,14 @@ var ZoneApp = class {
       try {
         this.settings.save(values);
         this.settings.set("easyScholarKey", scholarKey.value.trim());
+        for (const key of Object.keys(extraChecks)) this.settings.set(key, doc.getElementById("zone-" + key).checked);
+        for (const key of Object.keys(extraFields)) this.settings.set(key, doc.getElementById("zone-" + key).value);
+        for (const { key } of annotationNames) this.settings.set("annotationName." + key, doc.getElementById("zone-annotation-" + key).value.trim());
+        this.settings.set("annotationTagTypes", annotationTypes.filter(type =>
+          doc.getElementById("zone-annotation-type-" + type).checked).join(","));
+        this.workflow.renderAllFavorites();
+        const visible = Zotero.getActiveZoteroPane()?.itemsView?.getSortedItems(true) || [];
+        if (visible.length) void this.redrawItems(visible);
         if (!values.autoDownload) { for (const value of this.pendingAuto.values()) clearTimeout(value.timer); this.pendingAuto.clear(); }
         doc.getElementById("zone-settings-message").textContent = "设置已保存，将应用于后续条目。";
       } catch (error) { doc.getElementById("zone-settings-message").textContent = error.message; }

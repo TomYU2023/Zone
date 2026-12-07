@@ -4,6 +4,11 @@ window.addEventListener("DOMContentLoaded", () => {
   window.zoneFilter = "all";
   window.zoneSearch = "";
   document.getElementById("zone-fetch-selected").addEventListener("click", () => app.fetchSelected().catch(error => app.alert(error.message)));
+  const help = document.getElementById("zone-help-top");
+  help.addEventListener("click", () => {
+    try { app.openAbleSci(Number(help.dataset.itemId)); }
+    catch (error) { app.alert(error.message); }
+  });
   document.getElementById("zone-preferences").addEventListener("click", () => app.openPreferences());
   for (const button of document.querySelectorAll("[data-filter]")) {
     button.addEventListener("click", () => { window.zoneFilter = button.dataset.filter; app.renderResults(window); });

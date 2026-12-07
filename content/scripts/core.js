@@ -223,7 +223,8 @@
     // Its visible denial panel is not a PDF selector failure.
     const accessPanel = doc.querySelector("#accessDenialLayout");
     if (accessPanel && /get access to the full version|purchase instant access/i.test(accessPanel.textContent || "")) return "access";
-    if (/please try to search again using doi|статья не найдена в базе/i.test(text)) return "not_found";
+    if (/please try to search again using doi|статья не найдена в базе/i.test(text)
+        || /很遗憾[，,]?以下论文尚未收录在我的数据库中/.test(text.replace(/\s+/g, ""))) return "not_found";
     return null;
   }
 
@@ -317,7 +318,15 @@
     cancel() { this.job?.cancel(); this.onChange(this); }
   }
 
-  return { FetchError, httpURL, normalizeDOI, itemDOI, parseMirrors, mirrorURL, normalizeTitle,
+  function selectedCollection(pane, libraryID) {
+    if (!pane || ("collectionsView" in pane && !pane.collectionsView)) return null;
+    const selected = typeof pane?.getSelectedCollections === "function"
+      ? pane.getSelectedCollections() : [pane?.getSelectedCollection?.()];
+    return selected?.find(collection => collection && !collection.deleted &&
+      (libraryID == null || collection.libraryID === libraryID)) || null;
+  }
+
+  return { selectedCollection, FetchError, httpURL, normalizeDOI, itemDOI, parseMirrors, mirrorURL, normalizeTitle,
     metadataFromDocument, matchesPaper, navigationURL, viewerPDFURL, pdfLinks, researchGateURL, researchGateSearch,
     researchGateResults, pageProblem, pageInfo, validPDF, failureStatus, retryDelay, classify, Job, Queue };
 });

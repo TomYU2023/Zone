@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml"><head><meta charset="utf-8" /><title>Zone · PDF 批量获取</title>
-<link rel="stylesheet" href="chrome://zone/content/zone.css" /><script src="chrome://zone/content/results.js" /></head>
+<link rel="stylesheet" href="chrome://zone/content/zone.css?v=1.10.1-responsive" /><script src="chrome://zone/content/results.js" /></head>
 <body class="zone-ui zone-window"><div class="zone-app">
 <aside class="zone-sidebar">
   <div class="zone-brand"><img src="chrome://zone/content/icons/zone.svg" alt="" /><div><strong>Zone</strong><span>文献全文助手</span></div></div>
@@ -12,7 +12,10 @@
 </aside>
 <main class="zone-main">
   <header class="zone-topbar"><div><h1>PDF 全文获取</h1><p class="zone-muted zone-small">多选文献，一次获取并自动导入。</p></div>
-    <button id="zone-fetch-selected" class="zone-primary"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#download" /></svg><span id="zone-fetch-label">获取选中文献</span></button>
+    <div class="zone-actions">
+      <button id="zone-help-top" hidden="hidden">前往科研通求助</button>
+      <button id="zone-fetch-selected" class="zone-primary"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#download" /></svg><span id="zone-fetch-label">获取选中文献</span></button>
+    </div>
   </header>
   <div class="zone-content">
     <section class="zone-card zone-progress-card" id="zone-progress-card" aria-label="批量获取进度">
@@ -22,7 +25,7 @@
       <div class="zone-progress-footer"><p id="zone-activity">在 Zotero 文献列表中选中条目后，即可开始。</p><button id="zone-cancel">取消获取</button></div>
     </section>
     <p id="zone-warning" class="zone-warning" role="status" />
-    <div class="zone-list-toolbar"><h2><span id="zone-filter-title" style="font:inherit;color:inherit;margin:0;">全部文献</span><span id="zone-visible-count" /></h2>
+    <div class="zone-list-toolbar"><h2><span id="zone-filter-title">全部文献</span><span id="zone-visible-count" /></h2>
       <label class="zone-search"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#search" /></svg><span class="zone-visually-hidden">搜索本批文献标题</span><input id="zone-search" type="search" placeholder="搜索本批文献" /></label>
     </div>
     <div id="zone-results" />

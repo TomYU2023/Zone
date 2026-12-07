@@ -3,14 +3,13 @@
 var ZoneApp = class {
   constructor({ id, version, rootURI }) {
     this.id = id; this.version = version; this.rootURI = rootURI;
-    this.alive = true; this.menuIDs = []; this.windows = new Set(); this.pendingAuto = new Map(); this.requestWindows = new Map();
+    this.alive = true; this.menuIDs = []; this.windows = new Set(); this.pendingAuto = new Map();
     this.manualURLs = new Map(); this.manualResources = new Map(); this.warnings = []; this.activity = "";
     this.settings = new ZoneSettings.Settings(Zotero.Prefs, message => this.warnings.push(message));
     this.C = ZoneCore;
     this.T = ZoneTransport;
     this.accessWindows = new Map(); this.pendingAccessJobs = new Set();
-    this.importLocks = new Map(); this.blobTransfers = new Set();
-    this.H = { ...ZoneHandoff, ...ChromeUtils.importESModule("chrome://zone/content/form-prefill.mjs") };
+    this.importLocks = new Map();
     const { ZOTERO_CONFIG } = ChromeUtils.importESModule("resource://zotero/config.mjs");
     this.oaURL = ZOTERO_CONFIG.SERVICES_URL + "oa/search";
     this.engine = new ZoneEngine.Engine(this.environment());
@@ -22,19 +21,17 @@ var ZoneApp = class {
   async startup() {
     await Promise.all([Zotero.initializationPromise, Zotero.unlockPromise, Zotero.uiReadyPromise]);
     this.settings.migrate();
-    ChromeUtils.registerWindowActor("ZoneAbleSci", {
-      parent: { esModuleURI: "chrome://zone/content/actors/ZoneAbleSciParent.mjs" },
-      child: { esModuleURI: "chrome://zone/content/actors/ZoneAbleSciChild.mjs", events: { DOMWindowCreated: {} } },
-      matches: ["https://www.ablesci.com/*"], messageManagerGroups: ["zone-ablesci"]
-    });
-    this.ableSciActorRegistered = true;
     this.paneID = await Zotero.PreferencePanes.register({ id: "zone-preferences", pluginID: this.id,
       label: "Zone", src: this.rootURI + "content/preferences.xhtml",
       image: this.rootURI + "content/icons/zone.svg" });
     try { await this.startMetrics(); } catch (error) { Zotero.logError(error); }
     this.research = new ZoneResearchTools.ResearchTools(this);
+    this.referencePane = new ZoneReferencePane.ReferencePane(this);
+    this.documentTranslation = new ZoneDocumentTranslation.DocumentTranslation(this);
+    this.readerEnhancements = new ZoneReaderEnhancements.ReaderEnhancements(this);
     this.metadataTools = new ZoneMetadataTools.MetadataTools(this);
     this.workflow = new ZoneWorkflow.Workflow(this);
+    this.libraryViews = new ZoneLibraryViews.LibraryViews(this);
     this.researchColumns = [];
     try {
       for (const column of this.research.columns()) {
@@ -44,6 +41,13 @@ var ZoneApp = class {
       this.research.start();
     } catch (error) { Zotero.logError(error); }
     this.workflow.start();
+    this.readerEnhancements.start();
+    for (const win of Zotero.getMainWindows()) {
+      const views = win.ZoteroPane?.libraryViews;
+      if (views) for (const view of views) this.libraryViews.attach(win, view);
+      else this.libraryViews.attach(win);
+    }
+    try { this.referencePane.start(); } catch (error) { Zotero.logError(error); }
     this.registerMenus();
     this.observerID = Zotero.Notifier.registerObserver({ notify: (...args) => this.notify(...args) }, ["item", "collection"], "zone");
     Zotero.debug(`[Zone ${this.version}] ready on Zotero ${Zotero.version}`);
@@ -52,11 +56,17 @@ var ZoneApp = class {
   async shutdown() {
     this.alive = false;
     this.cancel();
+    const automaticMetrics = this.metricsAuto?.pause();
     this.metricsController?.abort();
+    await automaticMetrics;
     await this.metricsJob?.catch(() => {});
     await this.metricsWrite?.catch(() => {});
     this.research?.stop();
     this.workflow?.stop();
+    this.readerEnhancements?.stop();
+    this.referencePane?.stop();
+    this.documentTranslation?.stop();
+    this.libraryViews?.stop();
     for (const key of [...(this.metricColumns || []), ...(this.researchColumns || [])]) Zotero.ItemTreeManager.unregisterColumn(key);
     if (this.observerID) Zotero.Notifier.unregisterObserver(this.observerID);
     for (const id of this.menuIDs) Zotero.MenuManager.unregisterMenu(id);
@@ -64,15 +74,10 @@ var ZoneApp = class {
     if (this.paneID) Zotero.PreferencePanes.unregister(this.paneID);
     for (const win of this.windows) { try { win.close(); } catch { /* Already closed. */ } }
     this.windows.clear();
-    for (const win of this.requestWindows.values()) { try { win.close(); } catch { /* Already closed. */ } }
-    this.requestWindows.clear();
     for (const win of this.accessWindows.values()) { try { win.close(); } catch { /* Already closed. */ } }
     this.accessWindows.clear();
-    if (this.ableSciActorRegistered) ChromeUtils.unregisterWindowActor("ZoneAbleSci");
-    this.ableSciActorRegistered = false;
     // Keep the sandbox alive until any attachment commit already in progress finishes.
     await this.queue.completion;
-    await Promise.allSettled([...this.blobTransfers].map(transfer => transfer.abort()));
     await Promise.allSettled([...this.importLocks.values()]);
   }
 
@@ -83,22 +88,30 @@ var ZoneApp = class {
     catch (error) { if (error.name !== "NotFoundError") Zotero.logError(error); }
     this.metrics = new ZoneBibliometrics.Metrics(data, async (url, signal) => {
       const win = Zotero.getMainWindow();
+      const timeout = win.AbortSignal.timeout(12000);
       const response = await win.fetch(url.href, {
         credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store",
-        signal: win.AbortSignal.any([signal, win.AbortSignal.timeout(12000)]),
+        signal: signal ? win.AbortSignal.any([signal, timeout]) : timeout,
       });
       // Pace each provider independently during multi-item refreshes.
       await new Promise(resolve => setTimeout(resolve, 350));
       if (response.status === 404 && url.hostname === "api.crossref.org") return null;
-      if (!response.ok) throw Object.assign(new Error("指标服务请求失败"), { status: response.status, publicMessage: "HTTP " + response.status });
+      if (!response.ok) {
+        const retry = response.headers.get("Retry-After");
+        const retryAfter = retry && (/^\d+$/.test(retry) ? Number(retry) * 1000 : Date.parse(retry) - Date.now());
+        throw Object.assign(new Error("指标服务请求失败"),
+          { status:response.status, publicMessage:"HTTP " + response.status, retryAfter });
+      }
       return response.json();
     });
+    this.metricsAuto = new ZoneBibliometrics.AutoMetrics(this);
     this.metricColumns = [];
-    for (const column of ZoneBibliometrics.columns(this.metrics, this.id)) {
+    for (const column of ZoneBibliometrics.columns(this.metrics, this.id, () => this.metricsAuto.schedule())) {
       const key = await Zotero.ItemTreeManager.registerColumn(column);
       if (!key) throw new Error("Zone 无法注册文献指标列：" + column.label);
       this.metricColumns.push(key);
     }
+    this.metricsAuto.schedule();
   }
 
   saveMetrics() {
@@ -108,11 +121,14 @@ var ZoneApp = class {
     return this.metricsWrite;
   }
 
-  redrawItems(ids) { return Zotero.Notifier.trigger("refresh", "item", ids, {}, true); }
+  redrawItems(ids) {
+    this.libraryViews?.updateCardMetrics();
+    return Zotero.Notifier.trigger("refresh", "item", ids, {}, true);
+  }
 
   async refreshVisibleMetrics(useSelection = false) {
     const pane = Zotero.getActiveZoteroPane();
-    const collection = pane?.getSelectedCollection();
+    const collection = ZoneCore.selectedCollection(pane);
     const items = useSelection ? this.selectedItems() : (collection ? this.parentItems(await collection.getChildItems()) : []);
     return this.refreshMetrics(items);
   }
@@ -129,15 +145,18 @@ var ZoneApp = class {
     const line = new progress.ItemProgress("journalArticle", "正在准备");
     progress.show();
     this.metricsJob = (async () => {
+      await this.metricsAuto?.pause();
       const { journals, citations } = await this.metrics.update(items, key, controller.signal, ({ done, total }) => {
         line.setText(total ? `已完成 ${done} / ${total} 次查询` : "所选条目没有可查询的 DOI 或期刊名");
         line.setProgress(total ? Math.floor(done / total * 100) : 100);
       });
       if (!this.alive) return;
       let cacheNote = "";
-      if (journals.updated || citations.updated) {
+      if (journals.updated || journals.missing || citations.updated || citations.missing) {
         try { await this.saveMetrics(); }
         catch { cacheNote = "\n本地缓存保存失败，本次结果仅保留到 Zotero 关闭。"; }
+      }
+      if (journals.updated || citations.updated) {
         const journalKey = item => ZoneBibliometrics.journalName(item).toLowerCase();
         const journalKeys = new Set(items.map(journalKey).filter(Boolean));
         // Journal results apply to every visible article from the same publication.
@@ -158,7 +177,12 @@ var ZoneApp = class {
       );
     })();
     try { await this.metricsJob; }
-    finally { progress.startCloseTimer(1200); this.metricsJob = null; this.metricsController = null; }
+    finally {
+      progress.startCloseTimer(1200);
+      this.metricsJob = null;
+      this.metricsController = null;
+      this.metricsAuto?.resume();
+    }
   }
 
   metadata(item) {
@@ -251,68 +275,6 @@ var ZoneApp = class {
     this.importLocks.set(item.id, task);
     try { return await task; }
     finally { if (this.importLocks.get(item.id) === task) this.importLocks.delete(item.id); }
-  }
-
-  async startBlobTransfer(itemID, sourceURL, size, update) {
-    if (!Number.isSafeInteger(size) || size < 1 || size > 100 * 1024 * 1024) throw new Error("文件为空或超过 100 MB，未导入。");
-    const item = Zotero.Items.get(itemID);
-    if (!this.alive || !this.canEdit(item)) throw new Error("对应条目已删除或附件库不可写。");
-    const url = this.C.httpURL(sourceURL);
-    if (!url) throw new Error("文件来源网页无效。");
-    const directory = (await Zotero.Attachments.createTemporaryStorageDirectory()).path;
-    const file = PathUtils.join(directory, "download.tmp"), job = new this.C.Job();
-    let bytes = 0, closed = false, committing = false, timer, writing = Promise.resolve();
-    const cleanup = async () => {
-      clearTimeout(timer); this.blobTransfers.delete(transfer);
-      await IOUtils.remove(directory, { recursive: true, ignoreAbsent: true });
-    };
-    const transfer = {
-      abort: async () => {
-        closed = true; job.cancel(); clearTimeout(timer);
-        if (committing) return; // Native attachment commits are allowed to finish.
-        await writing.catch(() => {}); await cleanup();
-      },
-      write: async chunk => {
-        job.check();
-        if (closed || !ArrayBuffer.isView(chunk) || chunk.BYTES_PER_ELEMENT !== 1 || !chunk.byteLength || chunk.byteLength > 256 * 1024
-            || bytes + chunk.byteLength > size) throw new Error("文件传输数据无效，未导入。");
-        writing = IOUtils.write(file, new Uint8Array(chunk), { mode: "append" });
-        await writing; job.check(); bytes += chunk.byteLength; arm();
-        update({ status: "receiving", message: `正在接收网页 PDF：${Math.round(bytes / size * 100)}%…` });
-      },
-      finish: async () => {
-        job.check(); clearTimeout(timer);
-        if (closed || bytes !== size) throw new Error("文件接收不完整，请重新下载。");
-        closed = true;
-        try {
-          const head = new TextDecoder("latin1").decode(await IOUtils.read(file, { maxBytes: 1024 }));
-          const tail = new TextDecoder("latin1").decode(await IOUtils.read(file, { offset: Math.max(0, bytes - 2048), maxBytes: 2048 }));
-          if (!this.C.validPDF(head, tail, bytes)) throw new Error("网页返回的文件不是完整 PDF，未附加到条目。");
-          job.check(); committing = true;
-          update({ status: "saving", message: "PDF 已接收，正在保存到当前条目…" });
-          const attachment = await this.importPDF({ directory, file, url }, item, job);
-          const result = { status: attachment.zoneSkip || "downloaded", itemID, attachmentID: attachment.id, source: "ablesci", url };
-          const row = this.queue.results.find(row => row.itemID === itemID);
-          if (row && result.status === "downloaded") Object.assign(row, result);
-          this.changed();
-          update({ ...result, message: result.status === "downloaded" ? "PDF 已保存并附到当前文献条目。"
-            : result.status === "exists" ? "当前条目已有 PDF，已跳过重复添加。" : this.statusLabel(result.status) });
-          return result;
-        } finally { await cleanup(); }
-      }
-    };
-    const arm = () => {
-      clearTimeout(timer);
-      timer = setTimeout(() => {
-        update({ status: "error", message: "网页文件接收超时，请重新点击下载。" });
-        transfer.abort().catch(error => Zotero.logError(error));
-      }, 30000);
-    };
-    try { await IOUtils.write(file, new Uint8Array()); }
-    catch (error) { await cleanup(); throw error; }
-    this.blobTransfers.add(transfer); arm();
-    update({ status: "receiving", message: "正在接收网页文件并检查 PDF…" });
-    return transfer;
   }
 
   async openAccess(doi, job, timeout) {
@@ -476,10 +438,12 @@ var ZoneApp = class {
       if (status) status.textContent = message;
       if (button) button.disabled = busy;
     };
+    let missing = false;
     const finish = (result, error) => {
       if (win.closed) return;
       const success = ["downloaded", "exists"].includes(result?.status);
       update(success ? "PDF 已附到原条目。" : job.cancelled ? "自动获取已取消。"
+        : missing || this.C.classify(error || {}) === "not_found" ? "此来源未收录这篇文献。可从上方直接前往科研通求助。"
         : "自动尝试已结束。可在此页面完成网站要求的操作，再点击继续下载。", false);
       if (win.zoneAccessAutomaticOwned && (success || job.cancelled || error?.code === "cancelled")) win.close();
     };
@@ -494,6 +458,7 @@ var ZoneApp = class {
           return this.captureBrowser(win.document.getElementById("zone-access-browser"), timeout);
         }
       }, url, job, { ...options, waitForAccess: true });
+      missing = this.C.pageProblem(resource.doc, resource.url) === "not_found";
       if (resource.directPDFURL) resource.downloadReferrer = url;
       return { resource, finish };
     } catch (error) {
@@ -516,14 +481,23 @@ var ZoneApp = class {
   }
 
   openAbleSci(item) {
+    if (Number.isSafeInteger(item)) item = Zotero.Items.get(item);
     const parent = this.parentItems([item])[0];
     if (!parent) throw new Error("请先选择一个文献条目。");
-    const data = this.H.requestData(this.metadata(parent));
-    const existing = this.requestWindows.get(parent.id);
-    if (existing && !existing.closed) { existing.focus(); return existing; }
-    const win = Zotero.getMainWindow().openDialog("chrome://zone/content/ablesci.xhtml", "", "chrome,centerscreen,resizable,width=1120,height=840", { app: this, data, itemID: parent.id });
-    this.requestWindows.set(parent.id, win);
-    return win;
+    const data = ZoneHandoff.requestData(this.metadata(parent));
+    Zotero.Utilities.Internal.copyTextToClipboard(data.text);
+    Zotero.launchURL(data.createURL);
+    this.workflow?.markHelpOpened(parent.id);
+    const toast = new Zotero.ProgressWindow({ closeOnClick:true });
+    toast.changeHeadline("已复制" + data.label);
+    toast.addDescription("已在默认浏览器打开科研通。登录后粘贴到求助表单。");
+    toast.show();
+    toast.startCloseTimer(4500);
+    return data;
+  }
+
+  canOpenAbleSci(item) {
+    return !!item?.isRegularItem() && !item.deleted && !!(ZoneBibliometrics.doiKey(item) || item.getField("title")?.trim());
   }
 
   openAccessPage(item, url, { automatic = false } = {}) {
@@ -542,7 +516,7 @@ var ZoneApp = class {
       existing.focus(); return existing;
     }
     const win = Zotero.getMainWindow().openDialog("chrome://zone/content/access.xhtml", "", "chrome,centerscreen,resizable,width=1120,height=840",
-      { app: this, itemID: parent.id, title: parent.getDisplayTitle(), url });
+      { app: this, itemID: parent.id, title: parent.getDisplayTitle(), url, canRequest: this.canOpenAbleSci(parent) });
     win.zoneAccessAutomaticOwned = automatic;
     if (automatic) this.automaticAccessWindow = win;
     this.accessWindows.set(key, win);
@@ -652,11 +626,16 @@ var ZoneApp = class {
     this.queue.cancel();
   }
 
-  notify(event, type, ids) {
+  notify(event, type, ids, extraData = {}) {
+    this.libraryViews?.onNotify(event, type);
     if (!this.alive) return;
     if (type === "collection") { this.workflow?.renderAllFavorites(); return; }
     if (type !== "item") return;
-    if (event === "add") this.workflow?.onItemsAdded(ids).catch(error => Zotero.logError(error));
+    if (event === "add" || event === "modify") this.metricsAuto?.schedule();
+    if (event === "add") {
+      this.workflow?.onItemsAdded(ids).catch(error => Zotero.logError(error)).then(() =>
+        Promise.allSettled(ids.filter(id => !extraData?.[id]?.zoneTranslatedSelection).map(id => this.readerEnhancements?.annotate(id))));
+    }
     let automatic;
     try { automatic = this.settings.read().autoDownload; } catch { return; }
     if (!automatic) return;
@@ -685,20 +664,29 @@ var ZoneApp = class {
       const id = Zotero.MenuManager.registerMenu({ menuID: "zone-" + suffix, pluginID: this.id, target, menus: entries });
       if (id) this.menuIDs.push(id);
     };
-    const action = (label, callback, visible) => ({ menuType: "menuitem",
+    const icon = label => "chrome://zone/content/icons/" + (
+      /参考文献|检索|ResearchGate/.test(label) ? "reference" :
+      /Word|科研通|引用/.test(label) ? "word" :
+      /评级|置顶|喜欢|★/.test(label) ? "favorite" :
+      /PDF|获取结果|取消获取/.test(label) ? "download" :
+      /修复|标题|元数据|标签|DOI/.test(label) ? "metadata" : "options"
+    ) + ".svg";
+    const action = (label, callback, visible, iconLabel = label) => ({ menuType: "menuitem",
+      icon:icon(iconLabel),
       onShowing: (_event, context) => {
         context.menuElem.setAttribute("label", typeof label === "function" ? label(context) : label);
         if (visible) context.setVisible(visible(context));
       },
       onCommand: (_event, context) => Promise.resolve().then(() => callback(context)).catch(error => this.alert(error.message)) });
-    const submenu = (label, menus) => ({ menuType: "submenu", menus,
+    const submenu = (label, menus) => ({ menuType: "submenu", menus, icon:icon(label),
       onShowing: (_event, context) => context.menuElem.setAttribute("label", label) });
     const selected = context => this.selectedItems(context);
     menu("main/library/item", "items", [
       action(context => selected(context).length > 1 ? `Zone · 批量获取选中的 ${selected(context).length} 篇 PDF` : "Zone · 获取此文献的 PDF",
-        context => this.fetchSelected(context), context => selected(context).length > 0),
+        context => this.fetchSelected(context), context => selected(context).length > 0, "PDF"),
       action("Zone · ResearchGate 搜索此文献", context => this.openResearchGate(selected(context)[0]), context => selected(context).length === 1),
-      action("Zone · 科研通填写 DOI 求助", context => this.openAbleSci(selected(context)[0]), context => selected(context).length === 1),
+      action("Zone · 前往科研通求助", context => this.openAbleSci(selected(context)[0]),
+        context => selected(context).length === 1 && this.canOpenAbleSci(selected(context)[0])),
       action("Zone · 更新期刊标签与被引数", context => this.refreshMetrics(selected(context)),
         context => this.metricColumns?.length === 2 && selected(context).length > 0),
       action("Zone · 提取 DOI 到剪贴板", context => this.metadataTools.copyDOIs(selected(context)),
@@ -710,6 +698,15 @@ var ZoneApp = class {
             context => !!this.metrics && selected(context).length > 0))),
         action("引至 Word", context => this.research.citeInWord(selected(context)), context => selected(context).length > 0),
         action("查看参考文献", context => this.research.openList("references", selected(context)[0]), context => selected(context).length === 1),
+        action("Reference 检索", context => this.research.openList("search", selected(context)[0]), context => selected(context).length === 1),
+        action("查看批注与笔记", () => this.libraryViews.open("annotations")),
+        action("追踪引文网络", context => this.libraryViews.trace(selected(context)[0]), context => selected(context).length === 1),
+        action("清理选中文献的旧批注格式", async context => {
+          const annotations = selected(context).flatMap(item => item.getAttachments().flatMap(id =>
+            Zotero.Items.get(id)?.getAnnotations() || []));
+          const count = await this.readerEnhancements.cleanLegacyAnnotations(annotations);
+          this.alert(count ? "已清理 " + count + " 条批注。" : "选中文献没有需要清理的批注。");
+        }, context => selected(context).length > 0),
       ]),
       submenu("Zone · 修复文献", [
         action("修复文献格式", context => this.metadataTools.open("repair", selected(context)), context => selected(context).length > 0),
@@ -726,13 +723,20 @@ var ZoneApp = class {
       action(context => this.workflow.favoriteIDs().includes(this.workflow.collection(context)?.id)
         ? "Zone · 从我最喜欢移除" : "Zone · 置顶到我最喜欢",
       context => this.workflow.toggleFavorite(this.workflow.collection(context)),
-      context => this.settings.get("favoritesEnabled") !== false && !!this.workflow.collection(context)),
+      context => this.settings.get("favoritesEnabled") !== false && !!this.workflow.collection(context), "置顶"),
     ]);
+    const readerFor = context => this.research.activePDFReader(context?.window);
+    const readerAction = (label, method) => action(label, context => {
+      const reader = readerFor(context);
+      if (reader) return this.documentTranslation[method](reader, reader._iframeWindow.document);
+    }, context => !!readerFor(context));
     menu("main/menubar/tools", "tools", [
+      readerAction("Zone · 全文对照翻译", "toggle"),
+      readerAction("Zone · 提取 PDF 全文图表", "figures"),
       action("Zone · 批量获取选中文献的 PDF", context => this.fetchSelected(context)),
       action("Zone · 自动补全当前分类的 PDF", async () => {
         const pane = Zotero.getActiveZoteroPane();
-        const collection = pane.getSelectedCollection();
+        const collection = ZoneCore.selectedCollection(pane);
         const items = collection ? await collection.getChildItems() : pane.getSelectedItems();
         if (!items.length) { this.alert("请先选择一个分类或一些条目。"); return; }
         await this.fetch(items);
@@ -740,6 +744,13 @@ var ZoneApp = class {
       action("Zone · 查看获取结果", () => this.showResults()),
       action("Zone · 刷新当前分类的期刊标签与被引数", () => this.refreshVisibleMetrics()),
       action("Zone · 查看 Word 已引文献", () => this.research.openList("word")),
+      submenu("Zone · 文库视图", [
+        action("文献画廊与看板", () => this.libraryViews.open("gallery")),
+        action("批注浏览", () => this.libraryViews.open("annotations")),
+        action("笔记汇总", () => this.libraryViews.open("notes")),
+        action("文献关系图", () => this.libraryViews.open("graph")),
+        action("追踪引文网络", () => this.libraryViews.trace(this.selectedItems()[0])),
+      ]),
       action("Zone · 设置", () => this.openPreferences()),
       action("Zone · 取消获取", () => this.cancel())
     ]);
@@ -788,6 +799,13 @@ var ZoneApp = class {
       : !view.counts.all ? "准备就绪" : queue.job?.cancelled ? "本批获取已取消" : "本批获取已完成");
     text("zone-activity", queue.running ? this.activity || "正在准备文献…"
       : view.counts.attention ? "未取得全文的文献，可查看详情或重试。" : "PDF 已自动附到对应条目，已有附件的文献会跳过。");
+    const help = doc.getElementById("zone-help-top");
+    const canRequest = result => this.canOpenAbleSci(Zotero.Items.get(result.itemID));
+    const requestRow = view.rows.find(result => ZoneUI.group(result.status) === "attention" && result.status !== "cancelled" && canRequest(result))
+      || view.rows.find(result => result.status === "working" && canRequest(result));
+    help.hidden = !requestRow;
+    help.dataset.itemId = requestRow?.itemID || "";
+    help.title = requestRow ? "在默认浏览器求助 · " + requestRow.title : "";
     doc.getElementById("zone-progress").value = view.percent;
     doc.getElementById("zone-progress-card").hidden = !view.counts.all;
     text("zone-fetch-label", queue.running ? "追加选中文献" : "获取选中文献");
@@ -881,7 +899,7 @@ var ZoneApp = class {
       if (result.url) action(actions, "查看来源", () => Zotero.launchURL(result.url), "zone-link");
       if (group === "attention" && item) {
         action(actions, "ResearchGate 搜索", () => this.openResearchGate(item));
-        action(actions, "科研通求助", () => this.openAbleSci(item));
+        if (this.canOpenAbleSci(item) && result.status !== "cancelled") action(actions, "前往科研通求助", () => this.openAbleSci(item));
         const retry = action(actions, "从链接重试", () => {
           if (this.queue.running) return;
           const input = { value: "" };
@@ -916,7 +934,7 @@ var ZoneApp = class {
         for (const panel of form.querySelectorAll("[data-settings-panel]")) panel.hidden = panel.dataset.settingsPanel !== button.dataset.settingsTab;
       });
     }
-    doc.getElementById("zone-version").textContent = "Zone " + this.version + " · 适用于 Zotero 10（含 Beta）";
+    doc.getElementById("zone-version").textContent = "Zone " + this.version + " · 适用于 Zotero 10 / 11（含 Beta）";
     let settings;
     try { settings = this.settings.read(); }
     catch (error) { settings = ZoneSettings.defaults; doc.getElementById("zone-settings-message").textContent = error.message; }
@@ -944,13 +962,17 @@ var ZoneApp = class {
       this.refreshVisibleMetrics(true).catch(error => { metricsMessage.textContent = error.message; });
     });
     const extraChecks = {
-      autoTranslate:true, tagBackgroundEnabled:true, annotationNames:true, annotationTag:false, favoritesEnabled:true,
+      autoMetrics:true, autoTranslate:true, tagBackgroundEnabled:true, annotationNames:true, annotationColorTag:true, favoritesEnabled:true,
+      translationComment:true, translationSummaryTag:true, wordShortcut:true, wordDrag:true, wordQuickCollections:true, referencePane:true, referenceAuto:false,
+      cleanCrossPageSelection:true, referenceHoverLookup:true, referenceAutoTranslate:true, libraryViewsEnabled:true,
       pdfHelpPopup:true, doiCopyEnabled:true, metaClean:true, metaLayout:true, metaLanguage:true,
       metaDuplicates:true, metaTitleCase:false, metaAuthors:false, metaOverwrite:false, metaFindDOI:true, metaChangeType:false,
       metaExtra:false, metaFormula:false, metaAbbreviation:true,
     };
     const extraFields = {
       translateFrom:"en", translateTo:"zh-CN", tagBackground:"#3979c6", doiCopyFormat:"prefix",
+      referenceSource:"auto", referenceAutoExclude:"", referenceSplit:"horizontal",
+      fullTextProvider:"google", libreTranslateURL:"",
       metaPlaces:"", metaJournals:"",
     };
     const annotationNames = this.workflow.names();
@@ -958,6 +980,12 @@ var ZoneApp = class {
     const enabledTypes = new Set(String(this.settings.get("annotationTagTypes") ?? "highlight,underline").split(","));
     for (const [key, initial] of Object.entries(extraChecks)) doc.getElementById("zone-" + key).checked = this.settings.get(key) ?? initial;
     for (const [key, initial] of Object.entries(extraFields)) doc.getElementById("zone-" + key).value = this.settings.get(key) ?? initial;
+    const translator = doc.getElementById("zone-fullTextProvider");
+    const libreURL = doc.getElementById("zone-libreTranslateURL");
+    translator.value = this.research.translationProvider();
+    const syncTranslatorFields = () => { libreURL.parentElement.hidden = translator.value !== "libretranslate"; };
+    translator.addEventListener("change", syncTranslatorFields);
+    syncTranslatorFields();
     for (const { key, name, color } of annotationNames) {
       const input = doc.getElementById("zone-annotation-" + key);
       input.value = name;
@@ -993,11 +1021,14 @@ var ZoneApp = class {
         this.settings.save(values);
         this.settings.set("easyScholarKey", scholarKey.value.trim());
         for (const key of Object.keys(extraChecks)) this.settings.set(key, doc.getElementById("zone-" + key).checked);
+        this.metricsAuto?.configurationChanged();
         for (const key of Object.keys(extraFields)) this.settings.set(key, doc.getElementById("zone-" + key).value);
         for (const { key } of annotationNames) this.settings.set("annotationName." + key, doc.getElementById("zone-annotation-" + key).value.trim());
         this.settings.set("annotationTagTypes", annotationTypes.filter(type =>
           doc.getElementById("zone-annotation-type-" + type).checked).join(","));
         this.workflow.renderAllFavorites();
+        this.libraryViews.refreshSettings();
+        this.readerEnhancements.refresh();
         const visible = Zotero.getActiveZoteroPane()?.itemsView?.getSortedItems(true) || [];
         if (visible.length) void this.redrawItems(visible);
         if (!values.autoDownload) { for (const value of this.pendingAuto.values()) clearTimeout(value.timer); this.pendingAuto.clear(); }

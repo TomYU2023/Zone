@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml">
+<head>
+  <meta charset="utf-8" />
+  <title>Zone · 保存参考文献</title>
+  <link rel="stylesheet" href="chrome://zone/content/zone.css?v=1.10.2" />
+  <script src="chrome://zone/content/reference-folder.js?v=1.10.2" defer="defer" />
+</head>
+<body class="zone-ui zone-reference-folder">
+  <form id="zone-folder-form">
+    <h1>保存参考文献</h1>
+    <label for="zone-folder-filter">搜索文库分类</label>
+    <input id="zone-folder-filter" type="search" />
+    <fieldset>
+      <legend>目标分类</legend>
+      <div id="zone-folder-list"></div>
+    </fieldset>
+    <p id="zone-folder-status" role="status"></p>
+    <div class="zone-actions">
+      <button id="zone-folder-save" class="zone-primary" type="submit" disabled="disabled">保存到所选分类</button>
+      <button id="zone-folder-cancel" type="button">取消</button>
+    </div>
+  </form>
+</body>
+</html>

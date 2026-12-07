@@ -1,6 +1,6 @@
 <vbox xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul" onload="Zotero.zone.hooks.onPrefsEvent('load', { window })">
 <section xmlns="http://www.w3.org/1999/xhtml" id="zone-settings" class="zone-ui zone-settings">
-<link rel="stylesheet" href="chrome://zone/content/zone.css" />
+<link rel="stylesheet" href="chrome://zone/content/zone.css?v=1.10.1-responsive" />
 <header class="zone-settings-top"><img src="chrome://zone/content/icons/zone.svg" alt="" /><div><h1>Zone 设置</h1><p>管理文库、阅读和全文获取。</p></div></header>
 <div class="zone-prefs-shell">
   <nav aria-label="设置分类"><p class="zone-nav-label">偏好与来源</p><div class="zone-nav"><button data-settings-tab="general" aria-pressed="true"><span class="zone-icon-tile "><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#settings" /></svg></span>通用偏好</button><button data-settings-tab="reading" aria-pressed="false"><span class="zone-icon-tile zone-purple">阅</span>阅读与文库</button><button data-settings-tab="metadata" aria-pressed="false"><span class="zone-icon-tile zone-green">文</span>修复文献</button><button data-settings-tab="builtin" aria-pressed="false"><span class="zone-icon-tile zone-green"><svg xmlns="http://www.w3.org/2000/svg" class="zone-icon" aria-hidden="true"><use href="chrome://zone/content/icons/ui.svg#globe" /></svg></span>开放全文</button><button data-settings-tab="scihub" aria-pressed="false"><span class="zone-icon-tile zone-purple">S</span>Sci-Hub</button><button data-settings-tab="researchgate" aria-pressed="false"><span class="zone-icon-tile zone-green">RG</span>ResearchGate</button><button data-settings-tab="ablesci" aria-pressed="false"><span class="zone-icon-tile zone-orange">研</span>科研通</button></div></nav>
@@ -13,6 +13,7 @@
       <div class="zone-field"><label for="zone-timeout">网络超时<small>等待响应的时长，单位为秒。</small></label><input type="number" id="zone-timeout" min="5" max="120" /></div>
       <p class="zone-help">已有 PDF 自动跳过。多选文献后，右键选择“批量获取选中的 N 篇 PDF”，找到的全文会附到每篇文献下。</p>
       <p class="zone-section-label">文献指标</p>
+      <div class="zone-field"><label for="zone-autoMetrics">自动加载期刊标签和被引数<small>查看文献列表时分批查询当前显示的条目。</small></label><input type="checkbox" id="zone-autoMetrics" /></div>
       <div class="zone-field"><label for="zone-easyscholar-key">EasyScholar 密钥<small>用于期刊标签，仅保存在本机 Zotero 设置中。</small></label><input type="password" id="zone-easyscholar-key" autocomplete="off" spellcheck="false" /></div>
       <div class="zone-actions"><button id="zone-test-easyscholar">测试连接</button><button id="zone-refresh-metrics">保存密钥并更新选中文献</button></div>
       <p id="zone-metrics-message" class="zone-help" role="status" />
@@ -37,18 +38,23 @@
       <p class="zone-help">你也可以右键单篇文献，直接打开它的搜索结果页。需要作者授权的全文，仍需在网站中处理。</p>
     </section>
     <section id="zone-panel-ablesci" data-settings-panel="ablesci" class="zone-card zone-pref-panel" hidden="hidden">
-      <div class="zone-panel-heading"><span class="zone-icon-tile zone-orange">研</span><div><h2>科研通</h2><p>将文献 DOI 和条目信息带入求助填写页。</p></div></div>
+      <div class="zone-panel-heading"><span class="zone-icon-tile zone-orange">研</span><div><h2>科研通</h2><p>在系统默认浏览器打开文献求助页。</p></div></div>
       <p class="zone-section-label">文献求助</p>
-      <p class="zone-help">右键单篇文献，选择“科研通填写 DOI 求助”。首次使用时，在插件窗口登录；随后自动填写 DOI。</p>
-      <p class="zone-help">核对文献信息和积分后，由你在网页中发布。下载未成功的文献也可以从结果卡片进入求助页。</p>
+      <p class="zone-help">右键单篇文献，选择“前往科研通求助”。Zone 会复制 DOI，缺少 DOI 时复制标题。登录后即可粘贴到求助表单。</p>
+      <p class="zone-help">下载窗口上方也可直接进入求助页。科研通提供的文件可在浏览器中下载，再添加到 Zotero 条目。</p>
       <div class="zone-field"><label for="zone-pdfHelpPopup">手动获取失败后提示去科研通<small>一批只弹一次。点击后打开求助填写页。</small></label><input type="checkbox" id="zone-pdfHelpPopup" /></div>
     </section>
     <section id="zone-panel-reading" data-settings-panel="reading" class="zone-card zone-pref-panel" hidden="hidden">
       <div class="zone-panel-heading"><span class="zone-icon-tile zone-purple">阅</span><div><h2>阅读与文库</h2><p>管理选区翻译、注释颜色和常用分类。</p></div></div>
       <p class="zone-section-label">选区翻译</p>
-      <div class="zone-field"><label for="zone-autoTranslate">划词后自动翻译<small>开启后，选中的文字会发送给 MyMemory。关闭后可手动翻译。</small></label><input type="checkbox" id="zone-autoTranslate" /></div>
+      <div class="zone-field"><label for="zone-fullTextProvider">翻译器<small>默认使用无需密钥的 Google 网页翻译。服务不可用时会尝试 MyMemory。也可手动更换翻译器。</small></label><select id="zone-fullTextProvider"><option value="google">Google 翻译（免费）</option><option value="translate">Translate for Zotero</option><option value="mymemory">MyMemory</option><option value="libretranslate">LibreTranslate（本机 / 自托管）</option></select></div>
+      <div class="zone-field"><label for="zone-libreTranslateURL">LibreTranslate 地址<small>启动本机服务后填写。留空时，可在阅读器中选择 LibreTranslate 连接本机 5000 端口。</small></label><input type="text" id="zone-libreTranslateURL" placeholder="http://127.0.0.1:5000" /></div>
+      <div class="zone-field"><label for="zone-autoTranslate">划词后自动翻译<small>开启后，选中的文字会发送给当前翻译器。关闭后可手动翻译。</small></label><input type="checkbox" id="zone-autoTranslate" /></div>
+      <div class="zone-field"><label for="zone-translationComment">把译文添加到新高亮和下划线的评论<small>保留已有评论。新标记的文字由当前翻译器处理。</small></label><input type="checkbox" id="zone-translationComment" /></div>
+      <div class="zone-field"><label for="zone-translationSummaryTag">自动添加主题标签<small>根据译文在本机提取完整的中心意思。</small></label><input type="checkbox" id="zone-translationSummaryTag" /></div>
       <div class="zone-field"><label for="zone-translateFrom">原文语言</label><select id="zone-translateFrom"><option value="en">英语</option><option value="zh-CN">简体中文</option><option value="ja">日语</option><option value="ko">韩语</option><option value="fr">法语</option><option value="de">德语</option><option value="es">西班牙语</option></select></div>
       <div class="zone-field"><label for="zone-translateTo">译文语言</label><select id="zone-translateTo"><option value="zh-CN">简体中文</option><option value="en">英语</option><option value="ja">日语</option><option value="ko">韩语</option><option value="fr">法语</option><option value="de">德语</option><option value="es">西班牙语</option></select></div>
+      <div class="zone-field"><label for="zone-cleanCrossPageSelection">跨页划词时过滤页眉及出版脚注</label><input type="checkbox" id="zone-cleanCrossPageSelection" /></div>
       <p class="zone-section-label">自定义注释颜色名称</p>
       <div class="zone-field"><label for="zone-annotationNames">显示自定义颜色名称<small>阅读器选色菜单显示自定义名称。名称留空时，不添加该颜色的自定义入口。</small></label><input type="checkbox" id="zone-annotationNames" /></div>
       <div class="zone-color-grid">
@@ -61,7 +67,7 @@
         <label>橙色<input id="zone-annotation-orange" type="text" maxlength="40" /></label>
         <label>灰色<input id="zone-annotation-gray" type="text" maxlength="40" /></label>
       </div>
-      <div class="zone-field"><label for="zone-annotationTag">把颜色名称附为新批注的标签<small>仅应用于选中的批注类型。</small></label><input type="checkbox" id="zone-annotationTag" /></div>
+      <div class="zone-field"><label for="zone-annotationColorTag">把颜色名称附为新批注的标签<small>与主题标签一起保存。仅应用于选中的批注类型。</small></label><input type="checkbox" id="zone-annotationColorTag" /></div>
       <div class="zone-option-grid">
         <label><input type="checkbox" id="zone-annotation-type-highlight" /> 高亮</label>
         <label><input type="checkbox" id="zone-annotation-type-underline" /> 下划线</label>
@@ -71,10 +77,22 @@
         <label><input type="checkbox" id="zone-annotation-type-ink" /> 手写</label>
       </div>
       <p class="zone-section-label">文库列表</p>
+      <div class="zone-field"><label for="zone-libraryViewsEnabled">显示画廊、批注浏览和文献关系图的工具栏按钮</label><input type="checkbox" id="zone-libraryViewsEnabled" /></div>
       <div class="zone-field"><label for="zone-tagBackgroundEnabled">为 #标签显示底色</label><input type="checkbox" id="zone-tagBackgroundEnabled" /></div>
       <div class="zone-field"><label for="zone-tagBackground">#标签底色</label><input type="color" id="zone-tagBackground" /></div>
       <div class="zone-field"><label for="zone-favoritesEnabled">显示「我最喜欢」<small>把常用分类快捷入口置顶于左侧文库。</small></label><input type="checkbox" id="zone-favoritesEnabled" /></div>
       <div id="zone-favorite-list" class="zone-actions zone-help" />
+      <p class="zone-section-label">文档引用与参考文献</p>
+      <div class="zone-field"><label for="zone-wordShortcut">按单引号键引至 Word<small>仅在文库或阅读器中生效，编辑文字时不拦截。</small></label><input type="checkbox" id="zone-wordShortcut" /></div>
+      <div class="zone-field"><label for="zone-wordDrag">拖拽时插入 Word 的 Zotero 引用<small>在 Windows 桌面 Word 放好光标，从文库拖入后自动插入引文。按住 Shift 拖文献行可复制引文文本。</small></label><input type="checkbox" id="zone-wordDrag" /></div>
+      <div class="zone-field"><label for="zone-wordQuickCollections">在左栏显示 Word 会话<small>按文档分组查看其已引条目，可另存为分类。</small></label><input type="checkbox" id="zone-wordQuickCollections" /></div>
+      <div class="zone-field"><label for="zone-referencePane">在文库条目详情显示 Reference 面板</label><input type="checkbox" id="zone-referencePane" /></div>
+      <div class="zone-field"><label for="zone-referenceHoverLookup">悬停引文时自动核对 DOI<small>会将引文文字提交给 Crossref。</small></label><input type="checkbox" id="zone-referenceHoverLookup" /></div>
+      <div class="zone-field"><label for="zone-referenceAutoTranslate">自动翻译 Reference 标题和摘要<small>翻译当前打开或滚动到的引文卡片，使用 Zone 所设的翻译语言。</small></label><input type="checkbox" id="zone-referenceAutoTranslate" /></div>
+      <div class="zone-field"><label for="zone-referenceAuto">打开阅读器时读取本篇参考文献</label><input type="checkbox" id="zone-referenceAuto" /></div>
+      <div class="zone-field"><label for="zone-referenceAutoExclude">跳过自动读取的条目类型 <small>用逗号隔开，如 book, thesis</small></label><input type="text" id="zone-referenceAutoExclude" /></div>
+      <div class="zone-field"><label for="zone-referenceSource">文库参考文献默认来源<small>PDF 阅读器的参考文献列表从当前打开的 PDF 读取。</small></label><select id="zone-referenceSource"><option value="auto">智能选源</option><option value="pdf">本机 PDF</option><option value="Crossref">Crossref</option><option value="semantic">Semantic Scholar</option></select></div>
+      <div class="zone-field"><label for="zone-referenceSplit">PDF 图表链接的副窗方向</label><select id="zone-referenceSplit"><option value="horizontal">上下分屏</option><option value="vertical">左右分屏</option><option value="off">关闭</option></select></div>
     </section>
     <section id="zone-panel-metadata" data-settings-panel="metadata" class="zone-card zone-pref-panel" hidden="hidden">
       <div class="zone-panel-heading"><span class="zone-icon-tile zone-green">文</span><div><h2>修复文献</h2><p>批量操作先预览，确认后才写回文献库。</p></div></div>

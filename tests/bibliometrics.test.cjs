@@ -65,3 +65,78 @@ test("metrics report source-level progress and identify a key rejected by EasySc
   assert.equal(result.journals.issue, "EasyScholar 返回代码 40005");
   assert.deepEqual(events.at(-1), { done: 2, total: 2 });
 });
+
+test("automatic metrics retain zero counts, reuse verified negatives, and pick up edited DOIs", async () => {
+  const M = metrics();
+  const calls = [];
+  const cache = new M.Metrics({}, async url => {
+    calls.push(url.href);
+    if (url.hostname === "www.easyscholar.cc") return { code:200, data:{} };
+    const doi = decodeURIComponent(url.pathname.slice("/works/".length));
+    return doi.endsWith("/unknown") ? null : { message:{ DOI:doi, "is-referenced-by-count":0 } };
+  });
+  const oldItems = [item("Example", "10.1234/zero"), item("Example", "10.1234/unknown")];
+  await cache.update(oldItems, "fixture", undefined, undefined, { automatic:true });
+  assert.equal(calls.length, 3);
+  await cache.update(oldItems, "fixture", undefined, undefined, { automatic:true });
+  assert.equal(calls.length, 3);
+  const changed = [item("Example", "10.1234/new")];
+  await cache.update(changed, "fixture", undefined, undefined, { automatic:true });
+  assert.equal(calls.length, 4);
+  assert.equal(Number(cache.citations(changed[0])), 0);
+});
+
+test("an automatic provider cooldown does not block the other source and clears on key changes", async () => {
+  const M = metrics();
+  let journals = 0;
+  let counts = 0;
+  const cache = new M.Metrics({}, async url => {
+    if (url.hostname === "www.easyscholar.cc") {
+      journals++;
+      if (url.searchParams.get("secretKey") === "bad") return { code:40005 };
+      return { code:200, data:{ officialRank:{ all:{ sciif:"3.0" } } } };
+    }
+    counts++;
+    return null;
+  });
+  const rows = [item("A", "10.1234/a"), item("B", "10.1234/b")];
+  await cache.update(rows, "bad", undefined, undefined, { automatic:true });
+  assert.equal(journals, 1);
+  assert.equal(counts, 2);
+  await cache.update(rows, "bad", undefined, undefined, { automatic:true });
+  assert.equal(journals, 1);
+  await cache.update(rows, "good", undefined, undefined, { automatic:true });
+  assert.equal(journals, 3);
+  assert.equal(counts, 2);
+  assert.equal(cache.journal(rows[1]), "IF 3.0");
+});
+
+test("the automatic source scans just the viewport and eight rows ahead", () => {
+  const M = metrics();
+  const touched = [];
+  const win = {
+    Zotero_Tabs:{ selectedType:"library" },
+    ZoteroPane:{ itemsView:{
+      _treebox:{ getFirstVisibleRow:()=>100, getLastVisibleRow:()=>104 },
+      getRowCount:()=>5576,
+      getRow(index) {
+        touched.push(index);
+        return { ref:{ id:index, isRegularItem:()=>index !== 102 } };
+      },
+    } },
+  };
+  assert.deepEqual(M.visibleItems([win]).map(entity => entity.id),
+    [100,101,103,104,105,106,107,108,109,110,111,112]);
+  assert.deepEqual(touched, [100,101,102,103,104,105,106,107,108,109,110,111,112]);
+  win.Zotero_Tabs.selectedType = "reader";
+  assert.deepEqual(M.visibleItems([win]), []);
+});
+
+test("automatic metrics use visible gallery cards while the item table is hidden", () => {
+  const M = metrics();
+  const win = { Zotero_Tabs:{ selectedType:"library" }, ZoteroPane:{
+    get itemsView() { assert.fail("hidden item table was queried"); },
+  } };
+  assert.deepEqual(M.visibleItems([win], () => [{id:12}, {id:12}, {id:13, deleted:true}, {id:14}]).map(item => item.id), [12,14]);
+  assert.deepEqual(M.visibleItems([win], () => []), []);
+});

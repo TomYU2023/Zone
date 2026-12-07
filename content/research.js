@@ -1,13 +1,21 @@
 "use strict";
 window.addEventListener("DOMContentLoaded", () => {
-  const { tools, type, item } = window.arguments[0];
+  const { tools, type, item, initial } = window.arguments[0];
   const word = type === "word";
   const title = document.getElementById("zone-research-title");
   const status = document.getElementById("zone-research-status");
   const filter = document.getElementById("zone-research-filter");
   const reload = document.getElementById("zone-research-reload");
   const list = document.getElementById("zone-research-list");
-  title.textContent = document.title = word ? "Zone · Word 已引文献" : "Zone · 参考文献";
+  title.textContent = document.title = word ? "Zone · Word 已引文献" : type === "search" ? "Zone · Reference 检索" : "Zone · 参考文献";
+  if (!word) {
+    document.getElementById("zone-research-word-actions").hidden = true;
+    status.textContent = item.getDisplayTitle();
+    tools.app.referencePane.mount(list, item, { initial, auto:type === "references", mode:type === "search" ? "web" : "references" });
+    return;
+  }
+  const sessions = document.getElementById("zone-word-session");
+  const save = document.getElementById("zone-word-save");
   let rows = [];
   function action(container, label, run) {
     const button = document.createElement("button");
@@ -38,13 +46,6 @@ window.addEventListener("DOMContentLoaded", () => {
         Zotero.Utilities.Internal.copyTextToClipboard([row.text, row.doi, row.citation].filter(Boolean).join("\n"));
         return "已复制";
       });
-      if (row.doi) {
-        action(actions, "打开 DOI", () => { Zotero.launchURL("https://doi.org/" + encodeURIComponent(row.doi).replace("%2F", "/")); });
-        action(actions, "导入并关联", async () => {
-          await tools.importReference(row.doi, item);
-          return "已关联";
-        });
-      }
       if (row.id) action(actions, "定位条目", async () => {
         const pane = Zotero.getActiveZoteroPane();
         await pane.selectItem(row.id);
@@ -58,24 +59,41 @@ window.addEventListener("DOMContentLoaded", () => {
     reload.disabled = true;
     status.textContent = "正在读取…";
     try {
-      if (word) {
-        const session = tools.wordSession();
-        rows = Object.keys(session?.citationsByItemID || {}).flatMap(id => {
-          const item = /^\d+$/.test(id) ? Zotero.Items.get(Number(id)) : null;
-          if (!item || item.deleted) return [];
-          return [{ id: item.id, text: item.getDisplayTitle(), citation: tools.citationText.get(item.id) || "" }];
-        });
-        status.textContent = session ? `当前 Word 会话 · ${rows.length} 篇` : "请先在 Word 的 Zotero 选项卡插入引用或点击刷新，再返回这里。";
-      } else {
-        const references = await tools.references(item);
-        rows = references.rows;
-        status.textContent = rows.length ? `${item.getDisplayTitle()} · ${references.source} · ${rows.length} 条`
-          : "Crossref 和本机 PDF 索引暂未提供可识别的参考文献。扫描版 PDF 需要先做 OCR。";
+      const available = tools.wordSessions();
+      const previous = sessions.value || initial;
+      sessions.replaceChildren();
+      for (const record of available) {
+        const option = document.createElement("option");
+        option.value = record.key;
+        option.textContent = record.label;
+        sessions.appendChild(option);
       }
+      const record = available.find(record => record.key === previous)
+        || available.find(record => record.active) || available[0];
+      if (record) sessions.value = record.key;
+      rows = tools.wordItems(record?.session).map(item => ({
+        id:item.id, text:item.getDisplayTitle(),
+        citation:(record?.session?.citationsByItemID?.[item.id] || [])
+          .map(entry => entry?.properties?.plainCitation).filter(Boolean).filter((entry, index, array) => array.indexOf(entry) === index).join(" · "),
+      }));
+      save.disabled = !rows.length;
+      status.textContent = record ? `${record.label} · ${rows.length} 篇`
+        : "请先在 Word 的 Zotero 选项卡插入引用或点击刷新，再返回这里。";
     } catch (error) { rows = []; status.textContent = error.message; }
     finally { render(); reload.disabled = false; }
   }
   filter.addEventListener("input", render);
+  sessions.addEventListener("change", load);
+  save.addEventListener("click", async () => {
+    const record = tools.wordSessions().find(entry => entry.key === sessions.value);
+    if (!record) return;
+    save.disabled = true;
+    try {
+      const collection = await tools.saveWordCollection(record);
+      if (collection) status.textContent = "已保存分类 · " + collection.name;
+    } catch (error) { status.textContent = error.message; }
+    finally { save.disabled = false; }
+  });
   reload.addEventListener("click", load);
   void load();
 }, { once: true });

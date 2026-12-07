@@ -1,9 +1,18 @@
 "use strict";
 window.addEventListener("load", () => {
-  const { app, itemID, title, url } = window.arguments[0];
+  const { app, itemID, title, url, canRequest } = window.arguments[0];
   const status = document.getElementById("zone-access-status");
   document.getElementById("zone-access-title").textContent = title;
   document.getElementById("zone-access-host").textContent = new URL(url).host;
+  const help = document.getElementById("zone-access-help");
+  help.hidden = !canRequest;
+  help.addEventListener("click", () => {
+    const message = document.getElementById("zone-access-help-status");
+    try {
+      const data = app.openAbleSci(itemID);
+      message.textContent = "已复制" + data.label + "，可在浏览器粘贴。";
+    } catch (error) { message.textContent = error.message; }
+  });
   document.getElementById("zone-access-browser").loadURI(Services.io.newURI(url), {
     triggeringPrincipal: Services.scriptSecurityManager.getSystemPrincipal()
   });

@@ -2,30 +2,19 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
   <meta charset="utf-8" /><title>Zone · 元数据</title>
-  <style>
-    :root { color-scheme:light dark; background:Canvas; color:CanvasText; font:14px "Segoe UI",sans-serif; }
-    body { margin:0; padding:0 22px 22px; }
-    header { position:sticky; top:0; background:Canvas; z-index:1; padding:16px 0 12px; border-bottom:1px solid GrayText; }
-    h1 { margin:0 0 5px; font-size:20px; }
-    article { padding:10px 12px; margin-top:10px; border:1px solid color-mix(in srgb, CanvasText 18%, transparent); border-radius:7px; }
-    p { margin:6px 0; overflow-wrap:anywhere; }
-    .status { color:GrayText; }
-    button { margin:4px 6px 0 0; padding:4px 9px; }
-    input { margin-inline:0 7px; }
-    textarea { width:100%; min-height:120px; box-sizing:border-box; margin-top:10px; }
-    ul { margin:6px 0; padding-inline-start:24px; }
-    li { overflow-wrap:anywhere; margin:4px 0; white-space:pre-wrap; }
-  </style>
+  <link rel="stylesheet" href="chrome://zone/content/zone.css?v=1.10.1-responsive" />
   <script src="chrome://zotero/content/include.js" />
   <script src="chrome://zone/content/metadata.js" defer="defer" />
 </head>
-<body>
-<header>
+<body class="zone-ui zone-dialog">
+<header class="zone-dialog-header">
   <h1 id="zone-meta-heading">元数据</h1>
   <p id="zone-meta-status" class="status" role="status" />
-  <button id="zone-meta-apply" disabled="disabled">应用勾选修改</button>
-  <button id="zone-meta-close">关闭</button>
+  <div class="zone-actions">
+    <button id="zone-meta-apply" class="zone-primary" disabled="disabled">应用勾选修改</button>
+    <button id="zone-meta-close">关闭</button>
+  </div>
 </header>
-<main id="zone-meta-list" />
+<main id="zone-meta-list" class="zone-dialog-list" />
 </body>
 </html>

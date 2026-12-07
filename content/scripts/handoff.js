@@ -8,9 +8,9 @@
 
   function requestData(meta) {
     const doi = C.itemDOI(meta);
-    if (!doi) throw new C.FetchError("missing_metadata", "该条目没有 DOI，请先补充 DOI，再填写科研通求助。");
-    return { doi, title: String(meta.title || "").trim(), url: "https://doi.org/" + encodeURI(doi).replace(/#/g, "%23"),
-      createURL: createURL + "#zone-doi=" + encodeURIComponent(doi) };
+    const title = String(meta.title || "").trim();
+    if (!doi && !title) throw new C.FetchError("missing_metadata", "请先给文献补充 DOI 或标题。");
+    return { text:doi || title, label:doi ? "DOI" : "标题", createURL };
   }
 
   return { requestData, createURL };

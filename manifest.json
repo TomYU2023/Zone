@@ -1,9 +1,9 @@
 {
   "manifest_version": 2,
   "name": "Zone",
-  "version": "1.5.0",
-  "description": "PDF 获取、期刊指标、标签评级、Word 引用、参考文献和阅读翻译",
+  "version": "1.10.9",
+  "description": "PDF 获取、自动期刊指标、参考文献、全文翻译和文献工作区",
   "author": "Zone Contributors",
   "icons": { "48": "content/icons/zone.svg", "96": "content/icons/zone.svg" },
-  "applications": { "zotero": { "id": "zone@zotero.local", "update_url": "https://zone.invalid/updates.json", "strict_min_version": "9.999", "strict_max_version": "10.0.*" } }
+  "applications": { "zotero": { "id": "zone@zotero.local", "update_url": "https://zone.invalid/updates.json", "strict_min_version": "9.999", "strict_max_version": "11.*" } }
 }

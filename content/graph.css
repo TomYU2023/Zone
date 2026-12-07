@@ -1,0 +1,267 @@
+.zone-library-graph {
+  height: clamp(390px, 52vh, 650px);
+  flex: none;
+  border-block-start: 1px solid var(--zone-border);
+}
+
+.zone-library-graph.zone-trace-active {
+  height: auto;
+  flex: 1 1 0;
+  border-block-start: 0;
+}
+
+.zone-library-graph .zone-library-status:empty {
+  padding-block: 0;
+}
+
+.zone-graph-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 13px;
+  margin-block: 4px 8px;
+}
+
+.zone-graph-legend,
+.zone-graph-zoom,
+.zone-trace-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 9px;
+  align-items: center;
+}
+
+.zone-graph-legend {
+  color: var(--zone-mute);
+}
+
+.zone-graph-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.zone-graph-key::before {
+  content: "";
+  display: block;
+  width: 18px;
+  border-top: 2px solid var(--zone-edge-color);
+}
+
+.zone-graph-key[data-edge-style="dashed"]::before {
+  border-top-style: dashed;
+}
+
+.zone-graph-key[data-edge-style="arrow"]::before {
+  content: "→";
+  color: var(--zone-edge-color);
+  border: 0;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.zone-graph-method {
+  color: var(--zone-mute);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.zone-graph-method summary {
+  width: fit-content;
+  color: var(--zone-accent);
+  cursor: pointer;
+}
+
+.zone-graph-method[open] {
+  flex-basis: 100%;
+}
+
+.zone-graph-method p {
+  margin: 4px 0 2px;
+}
+
+.zone-graph-zoom {
+  min-height: 30px;
+  margin-block-end: 6px;
+}
+
+.zone-graph-zoom span {
+  min-width: 38px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.zone-graph-zoom small {
+  color: var(--zone-mute);
+  margin-inline-start: 2px;
+}
+
+.zone-library-graph .zone-graph-viewport {
+  width: 100%;
+  height: clamp(258px, 40vh, 450px);
+  border: 1px solid var(--zone-border);
+  border-radius: 9px;
+  background-color: var(--zone-tint);
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.zone-library-graph .zone-graph-viewport.zone-graph-dragging {
+  cursor: grabbing;
+}
+
+.zone-library-graph .zone-graph-viewport:focus-visible {
+  outline: 2px solid var(--zone-accent);
+  outline-offset: -2px;
+}
+
+.zone-library-graph .zone-graph-node,
+.zone-library-graph .zone-trace-node,
+.zone-trace-seed {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-height: 22px;
+  padding: 2px 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+  border-radius: 7px;
+}
+
+.zone-library-graph .zone-graph-node {
+  max-width: min(145px, 24%);
+}
+
+.zone-library-graph .zone-graph-author {
+  border-color: #549789;
+  color: color-mix(in srgb, #357a6d 72%, CanvasText);
+}
+
+.zone-graph-dim {
+  opacity: .28;
+}
+
+.zone-trace-center {
+  display: grid;
+  gap: 3px;
+  margin: 10px 0;
+}
+
+.zone-trace-center strong {
+  font-size: 15px;
+  line-height: 1.32;
+}
+
+.zone-trace-center span,
+.zone-trace-detail small,
+.zone-trace-list p,
+.zone-trace-empty {
+  color: var(--zone-mute);
+}
+
+.zone-trace-types {
+  margin-block-end: 8px;
+  flex-wrap: nowrap;
+  overflow: auto hidden;
+  scrollbar-width: thin;
+}
+
+.zone-trace-types button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.zone-trace-types button,
+.zone-library-graph .zone-trace-node,
+.zone-library-graph .zone-trace-list-entry {
+  border-color: color-mix(in srgb, var(--zone-trace-color, #5271ab) 42%, var(--zone-border));
+}
+
+.zone-trace-controls button[aria-pressed="true"],
+.zone-library-graph button[aria-pressed="true"].zone-trace-node,
+.zone-library-graph button[aria-pressed="true"].zone-trace-list-entry {
+  background: color-mix(in srgb, var(--zone-trace-color, #5271ab) 18%, Canvas);
+}
+
+.zone-library-graph .zone-trace-node {
+  max-width: min(144px, 22%);
+}
+
+.zone-trace-seed {
+  box-sizing: border-box;
+  z-index: 1;
+  max-width: min(180px, 26%);
+  background: CanvasText;
+  color: Canvas;
+  font-weight: 650;
+}
+
+.zone-trace-workspace {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 12px;
+  margin-block-end: 12px;
+}
+
+.zone-trace-stage {
+  min-width: 0;
+  flex: 1 1 410px;
+}
+
+.zone-trace-compact .zone-graph-viewport {
+  height: 226px;
+}
+
+.zone-trace-detail {
+  display: grid;
+  gap: 7px;
+  padding: 10px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  border: 1px solid var(--zone-border);
+  border-inline-start: 4px solid var(--zone-trace-color, var(--zone-border));
+  border-radius: 8px;
+}
+
+.zone-trace-selection {
+  flex: 1 1 190px;
+  margin-top: 4px;
+}
+
+.zone-trace-detail-type {
+  color: var(--zone-accent);
+  font-size: 12px;
+}
+
+.zone-trace-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.zone-trace-list h3 {
+  font-size: 13px;
+  margin: 10px 0 2px;
+}
+
+.zone-trace-list p {
+  margin: 0 0 6px;
+}
+
+.zone-library-graph .zone-trace-list-entry {
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+@media (max-height: 760px) {
+  .zone-trace-active .zone-library-heading { padding-block: 6px 3px; }
+  .zone-trace-active .zone-library-filters { padding-block: 3px 6px; }
+  .zone-trace-active .zone-trace-center { margin-block: 5px; }
+  .zone-trace-active .zone-trace-types { margin-block-end: 4px; }
+  .zone-trace-active .zone-graph-info { margin-block: 2px 4px; gap: 2px 8px; }
+  .zone-trace-active .zone-graph-zoom { margin-block-end: 4px; }
+  .zone-trace-active .zone-trace-compact .zone-graph-viewport { height: 226px; }
+}

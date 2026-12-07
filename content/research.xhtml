@@ -2,28 +2,18 @@
 <html xmlns="http://www.w3.org/1999/xhtml">
 <head>
   <meta charset="utf-8" /><title>Zone · 文献工具</title>
-  <style>
-    :root { color-scheme:light dark; font:14px "Segoe UI",sans-serif; background:Canvas; color:CanvasText; }
-    body { margin:0; padding:0 24px 24px; }
-    header { position:sticky; top:0; padding:18px 0 14px; background:Canvas; z-index:1; border-bottom:1px solid color-mix(in srgb, CanvasText 15%, transparent); }
-    h1 { font-size:22px; margin:0 0 6px; }
-    p { line-height:1.5; margin:6px 0; }
-    #zone-research-filter { box-sizing:border-box; width:100%; max-width:540px; border-radius:6px; padding:6px 10px; }
-    article { margin-top:10px; padding:11px 14px; border:1px solid color-mix(in srgb, CanvasText 15%, transparent); border-radius:8px; overflow-wrap:anywhere; }
-    .row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
-    button { padding:4px 9px; }
-    #zone-research-status { color:GrayText; }
-  </style>
+  <link rel="stylesheet" href="chrome://zone/content/zone.css?v=1.10.1-responsive" />
   <script src="chrome://zotero/content/include.js" />
   <script src="chrome://zone/content/research.js" defer="defer" />
 </head>
-<body>
-<header>
+<body class="zone-ui zone-dialog">
+<header class="zone-dialog-header">
   <h1 id="zone-research-title">文献工具</h1>
-  <p id="zone-research-status" role="status" />
-  <div class="row"><input id="zone-research-filter" type="search" placeholder="搜索标题或 DOI" aria-label="搜索文献" />
-  <button id="zone-research-reload">刷新</button></div>
+  <p id="zone-research-status" class="status" role="status" />
+  <div class="zone-actions" id="zone-research-word-actions"><select id="zone-word-session" aria-label="Word 文档" />
+  <input id="zone-research-filter" type="search" placeholder="筛选文献标题" aria-label="筛选文献" />
+  <button id="zone-word-save" class="zone-primary">保存为文库分类</button><button id="zone-research-reload">刷新</button></div>
 </header>
-<main id="zone-research-list" />
+<main id="zone-research-list" class="zone-dialog-list" />
 </body>
 </html>

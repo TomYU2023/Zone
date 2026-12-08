@@ -140,3 +140,14 @@ test("automatic metrics use visible gallery cards while the item table is hidden
   assert.deepEqual(M.visibleItems([win], () => [{id:12}, {id:12}, {id:13, deleted:true}, {id:14}]).map(item => item.id), [12,14]);
   assert.deepEqual(M.visibleItems([win], () => []), []);
 });
+
+test("Zone keeps the EasyScholar key empty on first install and preserves the user's own saved key", () => {
+  const { Settings } = require("../content/scripts/settings.js");
+  const prefs = new Map([["extensions.zotero.zoterostyle.easyscholar.secretKey", "other-plugin-fixture"]]);
+  const settings = new Settings(prefs);
+  settings.migrate();
+  assert.equal(settings.get("easyScholarKey") || "", "");
+  settings.set("easyScholarKey", "zone-user-fixture");
+  settings.migrate();
+  assert.equal(settings.get("easyScholarKey"), "zone-user-fixture");
+});

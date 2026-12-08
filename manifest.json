@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zone",
-  "version": "1.10.9",
+  "version": "1.10.10",
   "description": "PDF 获取、自动期刊指标、参考文献、全文翻译和文献工作区",
   "author": "Zone Contributors",
   "icons": { "48": "content/icons/zone.svg", "96": "content/icons/zone.svg" },
